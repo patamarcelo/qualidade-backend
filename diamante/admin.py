@@ -128,6 +128,7 @@ from .forms import (
     BulkReplaceAplicacaoForm,
     PlantioExtratoAreaForm,
     ProgramaAdminForm,
+    TalhaoAdminForm,
     UpdateDataPrevistaPlantioForm,
 )
 
@@ -998,7 +999,9 @@ class ProjetoAdmin(admin.ModelAdmin):
 
 @admin.register(Talhao)
 class TalhaoAdmin(admin.ModelAdmin):
-    list_display = ("id_talhao", "fazenda", "id_unico", "area_total", "modulo")
+    form = TalhaoAdminForm
+    list_display = ("id_talhao", "fazenda", "id_unico", "area_total", "modulo", "draw_default")
+    list_filter = ("draw_default",)
     ordering = ("id_talhao",)
     search_fields = ["id_talhao", "id_unico", "area_total", "modulo", "fazenda__nome"]
 

@@ -1,8 +1,11 @@
 import math
 import xml.etree.ElementTree as ET
 
+from defusedxml import ElementTree as SafeET
+from shapely.geometry import Polygon
 
-def _parse_coordinates_text(raw_text):
+
+def _parse_coordinates_text(raw_text, *, strict=False):
     """
     Recebe texto no formato:
     -51.123, -29.123,0 -51.124,-29.124,0 ...
@@ -16,12 +19,16 @@ def _parse_coordinates_text(raw_text):
     for chunk in chunks:
         parts = [p.strip() for p in chunk.split(",")]
         if len(parts) < 2:
+            if strict:
+                raise ValueError("Coordenada inválida no KML.")
             continue
 
         try:
             lng = float(parts[0])
             lat = float(parts[1])
         except (TypeError, ValueError):
+            if strict:
+                raise ValueError("Coordenada inválida no KML.") from None
             continue
 
         points.append({"lat": lat, "lng": lng})
@@ -148,3 +155,34 @@ def parse_kml_content(kml_content):
         "area_m2": area_m2,
         "perimeter_m": perimeter_m,
     }
+
+
+def parse_kml_polygon_points(kml_content):
+    """Converte um anel externo KML para o formato map_geo_points."""
+    root = SafeET.fromstring(kml_content)
+    # Aceita tanto KML com namespace padrão quanto arquivos sem namespace.
+    namespace = root.tag.partition("}")[0] + "}" if root.tag.startswith("{") else ""
+    if root.tag != f"{namespace}kml":
+        raise ValueError("O arquivo deve ser um KML.")
+
+    polygons = root.findall(f".//{namespace}Polygon")
+    if len(polygons) != 1:
+        raise ValueError("O KML deve conter exatamente um polígono.")
+
+    polygon = polygons[0]
+    if polygon.find(f"{namespace}innerBoundaryIs") is not None:
+        raise ValueError("O formato do Talhão aceita um único contorno, sem furos.")
+
+    ring = polygon.find(
+        f"{namespace}outerBoundaryIs/{namespace}LinearRing/{namespace}coordinates"
+    )
+    points = _parse_coordinates_text(ring.text if ring is not None else None, strict=True)
+    if any(not (-90 <= p["lat"] <= 90 and -180 <= p["lng"] <= 180) for p in points):
+        raise ValueError("Latitude ou longitude fora do intervalo válido.")
+
+    if points and points[0] == points[-1]:
+        points.pop()
+    if len(points) < 3 or not Polygon([(p["lng"], p["lat"]) for p in points]).is_valid:
+        raise ValueError("O polígono precisa ter um contorno válido com pelo menos três vértices.")
+
+    return [{"latitude": str(p["lat"]), "longitude": str(p["lng"])} for p in points]

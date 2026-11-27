@@ -249,6 +249,14 @@ class Talhao(Base):
         "Módulo", max_length=20, help_text="Módulo do Talhão", blank=True, null=True
     )
 
+    map_centro_id = models.JSONField(null=True, blank=True)
+    map_geo_points = models.JSONField(null=True, blank=True)
+    draw_default = models.BooleanField(
+        "Exibir no mapa base da fazenda",
+        default=False,
+        help_text="Marque para incluir este talhão no desenho base da fazenda.",
+    )
+
     class Meta:
         order_with_respect_to = "fazenda"
         verbose_name = "Talhao"

@@ -1,3 +1,6 @@
+from xml.etree.ElementTree import ParseError
+
+from defusedxml.common import DefusedXmlException
 from django import forms
 from .models import PlantioExtratoArea, Programa, Variedade, Plantio, BackgroundTaskStatus, Defensivo
 from django.core.exceptions import ValidationError
@@ -14,8 +17,8 @@ from django.core.exceptions import ValidationError
 
 from decimal import Decimal
 
-from .models import PlantioExtratoArea
-from .utils_new.utils_kml import parse_kml_content
+from .models import Talhao
+from .utils_new.utils_kml import parse_kml_content, parse_kml_polygon_points
 
 
 class AdminDateWidgetComOntem(AdminDateWidget):
@@ -34,6 +37,38 @@ class ProgramaAdminForm(forms.ModelForm):
         model = Programa
         fields = "__all__"
 
+
+
+class TalhaoAdminForm(forms.ModelForm):
+    kml_upload = forms.FileField(
+        label="Importar KML",
+        required=False,
+        help_text="Envie um arquivo .kml com um polígono. A importação substitui o contorno e limpa o centro anterior.",
+    )
+
+    class Meta:
+        model = Talhao
+        fields = "__all__"
+
+    def clean_kml_upload(self):
+        upload = self.cleaned_data["kml_upload"]
+        if not upload:
+            return None
+        if not upload.name.lower().endswith(".kml"):
+            raise ValidationError("Envie um arquivo com extensão .kml.")
+        try:
+            return parse_kml_polygon_points(upload.read())
+        except (ParseError, DefusedXmlException) as exc:
+            raise ValidationError("Não foi possível ler o XML do KML.") from exc
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    def clean(self):
+        data = super().clean()
+        if data.get("kml_upload"):
+            data["map_geo_points"] = data["kml_upload"]
+            data["map_centro_id"] = None
+        return data
 
 
 class PlantioExtratoAreaForm(forms.ModelForm):
