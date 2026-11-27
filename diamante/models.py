@@ -1673,6 +1673,7 @@ class StProtheusIntegration(Base):
 
     st_numero = models.CharField("ST Número", max_length=200, null=True, blank=True, db_index=True)
     st_fazenda = models.CharField("Fazenda ST", max_length=200, null=True, blank=True)
+    pre_st_image_url = models.URLField("URL da imagem da Pré-ST", max_length=2048, blank=True, default="")
     app = models.JSONField("Detalhes", null=True, blank=True)
     
     integracao_ativa = models.BooleanField(

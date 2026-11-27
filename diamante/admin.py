@@ -4,6 +4,7 @@ import codecs
 import csv
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -5495,6 +5496,8 @@ class StProtheusIntegrationAdmin(admin.ModelAdmin):
         "st_numero",
         "get_data",
         "st_fazenda",
+        "get_ap_numbers",
+        "get_pre_st_image_link",
         "status_fluxo",
         "integracao_ativa",
         "get_analista_disparou_em",
@@ -5519,6 +5522,7 @@ class StProtheusIntegrationAdmin(admin.ModelAdmin):
         ("concluido_em", DateFieldListFilter),
     )
     readonly_fields = (
+        "get_pre_st_image_link",
         "criados",
         "modificado",
         "get_primeira_etapa_status",
@@ -5547,6 +5551,7 @@ class StProtheusIntegrationAdmin(admin.ModelAdmin):
                     "status_fluxo",
                     "st_numero",
                     "st_fazenda",
+                    "get_pre_st_image_link",
                     "app",
                     "observacao",
                 )
@@ -5584,6 +5589,40 @@ class StProtheusIntegrationAdmin(admin.ModelAdmin):
             },
         ),
     )
+
+    @admin.display(description="APs")
+    def get_ap_numbers(self, obj):
+        aps = obj.app.get("Ap") if isinstance(obj.app, dict) else None
+        if not isinstance(aps, list):
+            return None
+
+        numbers = []
+        for ap in aps:
+            if isinstance(ap, str):
+                code = ap.split("|", 1)[0].rsplit(" - ", 1)[-1].strip()
+                match = re.fullmatch(r"AP\s*([0-9]+)", code, re.IGNORECASE)
+                if match:
+                    numbers.append(match[1])
+        return ", ".join(dict.fromkeys(numbers)) or None
+
+    @admin.display(description="Imagem da Pré-ST")
+    def get_pre_st_image_link(self, obj):
+        url = obj.pre_st_image_url
+        if url.lower().startswith(("https://", "http://")):
+            return format_html(
+                '<a href="{}" target="_blank" rel="noopener noreferrer">Abrir imagem</a>',
+                url,
+            )
+        return None
+
+    def get_search_results(self, request, queryset, search_term):
+        results, may_have_duplicates = super().get_search_results(request, queryset, search_term)
+        ap_number = re.fullmatch(r"(?:AP\s*)?([0-9]+)", search_term.strip(), re.IGNORECASE)
+        if ap_number:
+            # Cada entrada contém "Fazenda - AP123 | data" ou apenas "AP123".
+            pattern = rf'(" *| - *)AP *{ap_number[1]} *([|]|")'
+            results = results | queryset.filter(app__Ap__iregex=pattern)
+        return results, may_have_duplicates
 
     def get_data(self, obj):
         if obj.criados:

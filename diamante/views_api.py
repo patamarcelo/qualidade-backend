@@ -8840,20 +8840,16 @@ class StViewSet(viewsets.ModelViewSet):
     #     return None  # Return None if the farm is not found
     
     
-    def save_st_from_protheus(self,st_number_protheus, projetos, req_data):
-        try:
-            print('Start saving st from protheus print')
-            logger.info('Start saving st from protheus')
-            new_st_opened = StProtheusIntegration(
-                st_numero=st_number_protheus,
-                st_fazenda=projetos[0],
-                app=req_data
-            )
-            new_st_opened.save()
-            logger.info(f'Nova ST salva com sucesso!! {new_st_opened}')
-        except Exception as e:
-            print('Problema em salvar a pré st do Protheus')
-            logger.error("Error in save_st_from_protheus: %s", e, exc_info=True)
+    @action(detail=True, methods=["patch"], url_path="pre-st-image")
+    def pre_st_image(self, request, pk=None):
+        st = self.get_object()
+        serializer = self.get_serializer(data={
+            "pre_st_image_url": request.data.get("pre_st_image_url"),
+        })
+        serializer.is_valid(raise_exception=True)
+        st.pre_st_image_url = serializer.validated_data["pre_st_image_url"]
+        st.save(update_fields=["pre_st_image_url", "modificado"])
+        return Response({"pre_st_image_url": st.pre_st_image_url})
 
     @action(detail=False, methods=["GET", "POST"])
     def open_st_by_protheus(self, request, pk=None):
@@ -8882,8 +8878,13 @@ class StViewSet(viewsets.ModelViewSet):
                     "error": f"Error ao pegar os dados vindos do farm, Erro: {e}"  # General error message
                 }
                 return Response(response, status=status.HTTP_208_ALREADY_REPORTED)
-            print('dados recebidos: ', req_data)
+            image_serializer = self.get_serializer(data={
+                "pre_st_image_url": request.data.get("pre_st_image_url", ""),
+            })
+            image_serializer.is_valid(raise_exception=True)
+            pre_st_image_url = image_serializer.validated_data["pre_st_image_url"]
 
+            st_id = None
             # should change after receive from protheus'api
             st_number_protheus = 0
             if req_data:
@@ -8924,7 +8925,6 @@ class StViewSet(viewsets.ModelViewSet):
 
                 url = "https://api.diamanteagricola.com.br:8089/rest/apisolicitacao/new"
                 payload = req_data
-                print('token', PROTHEUS_TOKEN )
 
                 try:
                     if generate_pre_st:
@@ -8939,8 +8939,16 @@ class StViewSet(viewsets.ModelViewSet):
                             st_number_protheus = int(number_opened)
                             should_send_email = True
                             
-                            # START SAVE HERE
-                            Thread(target=self.save_st_from_protheus, args=(st_number_protheus,projetos,req_data)).start()
+                            try:
+                                st = StProtheusIntegration.objects.create(
+                                    st_numero=st_number_protheus,
+                                    st_fazenda=projetos[0],
+                                    app=req_data,
+                                    pre_st_image_url=pre_st_image_url,
+                                )
+                                st_id = st.pk
+                            except DatabaseError:
+                                logger.exception("Erro ao salvar a Pré-ST %s no Django", st_number_protheus)
                         else:
                             parsed_json = json.loads(response_headers.text)
                             response = {
@@ -9136,16 +9144,18 @@ class StViewSet(viewsets.ModelViewSet):
                     print('Email não enviado, devido as configurações')
                     check_here = 'Não'
             except Exception as e:
-                print('erro ao pegar os dados e enviar por email: ', e)
-                response = {
-                            "msg": f"Erro ao enviar o E-mail",
-                            "error": f"Error ao enviar o e-mail com os dados da Pré ST, Erro: {e}"  # General error message
-                        }
-                return Response(response, status=status.HTTP_208_ALREADY_REPORTED)
+                if not st_number_protheus:
+                    return Response(
+                        {"msg": "Erro ao enviar o E-mail", "error": str(e)},
+                        status=status.HTTP_208_ALREADY_REPORTED,
+                    )
+                logger.exception("Erro ao enviar o e-mail da Pré-ST %s", st_number_protheus)
+                check_here = 'Não'
 
             response = {
                 'msg': 'St Aberta com Successo',
                 'st_number': st_number_protheus,
+                'st_id': st_id,
                 'sent_by_email': check_here,
                 'dados_recebidos': req_data
             }

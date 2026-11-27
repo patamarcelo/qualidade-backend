@@ -127,7 +127,11 @@ class RegistroVisitasSerializer(serializers.ModelSerializer):
 
 
 class StProtheusIntegrationSerializer(serializers.ModelSerializer):
-    
+    def validate_pre_st_image_url(self, value):
+        if value and not value.lower().startswith(("https://", "http://")):
+            raise serializers.ValidationError("Use uma URL HTTP ou HTTPS.")
+        return value
+
     class Meta:
         model = StProtheusIntegration
         fields = "__all__"
