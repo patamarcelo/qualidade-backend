@@ -177,6 +177,83 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    const mediaFormularioMobile = window.matchMedia("(max-width: 767.98px)");
+    let timerVisibilidadeCampo;
+
+    // O teclado do iOS reduz a visual viewport, não necessariamente o layout viewport.
+    // Ajusta somente a rolagem; o focus() deve continuar síncrono no gesto do usuário.
+    function manterCampoVisivel() {
+        clearTimeout(timerVisibilidadeCampo);
+        if (!mediaFormularioMobile.matches || preenchendoProgramaAutomaticamente) return;
+
+        timerVisibilidadeCampo = setTimeout(() => {
+            if (!mediaFormularioMobile.matches || preenchendoProgramaAutomaticamente) return;
+
+            const ativo = document.activeElement;
+            if (!ativo || !ativo.closest("#defensivos-container")) return;
+
+            const controleBusca = ativo.closest(".ts-control");
+            const campo = controleBusca || (ativo.matches("input[name='dosage_value']") ? ativo : null);
+            if (!campo) return;
+
+            const viewport = window.visualViewport;
+            const inicioViewport = viewport ? viewport.offsetTop : 0;
+            const fimViewport = inicioViewport + (viewport ? viewport.height : window.innerHeight);
+            const margem = 12;
+            let topo = inicioViewport + margem;
+            let fundo = fimViewport - margem;
+
+            // Desconsidera a área encoberta pelo cabeçalho sticky e pelo botão fixo.
+            const cabecalho = document.querySelector(".farmbox-header");
+            if (cabecalho) {
+                const rect = cabecalho.getBoundingClientRect();
+                if (rect.top <= topo && rect.bottom > topo) {
+                    topo = rect.bottom + margem;
+                }
+            }
+
+            const barra = document.querySelector(".farmbox-submit-bar");
+            if (barra && getComputedStyle(barra).position === "fixed") {
+                const rect = barra.getBoundingClientRect();
+                if (rect.top < fundo && rect.bottom > inicioViewport) {
+                    fundo = rect.top - margem;
+                }
+            }
+
+            const rect = campo.getBoundingClientRect();
+            if (fundo - topo < rect.height) {
+                // Em uma viewport muito pequena, prioriza o campo de edição.
+                topo = inicioViewport + margem;
+                fundo = fimViewport - margem;
+            }
+
+            let deslocamento = 0;
+            if (controleBusca) {
+                // Reserva espaço abaixo da pesquisa para as opções do Tom Select.
+                if (rect.top < topo || rect.bottom > fundo ||
+                    (fundo - rect.bottom < 100 && rect.top > topo + 8)) {
+                    deslocamento = rect.top - topo;
+                }
+            } else if (rect.top < topo) {
+                deslocamento = rect.top - topo;
+            } else if (rect.bottom > fundo) {
+                deslocamento = rect.bottom - fundo;
+            }
+
+            if (Math.abs(deslocamento) > 1) {
+                window.scrollBy({ top: deslocamento, behavior: "instant" });
+            }
+        }, 120);
+    }
+
+    // Reavalia a posição quando o teclado termina de redimensionar a área visível.
+    document.getElementById("defensivos-container").addEventListener("focusin", manterCampoVisivel);
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", manterCampoVisivel);
+    } else {
+        window.addEventListener("resize", manterCampoVisivel);
+    }
+
     function duplicarLinha(botao, opcoes = {}) {
         const {
             scrollAteFinal = true,
@@ -241,7 +318,9 @@ document.addEventListener('DOMContentLoaded', function () {
             novoSelect.tomselect.focus();
         }
 
-        if (scrollAteFinal) {
+        // No mobile, rolar até o fim ocultaria o campo acima do teclado.
+        // O focusin/resize da visual viewport cuida do posicionamento.
+        if (scrollAteFinal && (!mediaFormularioMobile.matches || !focarNovoSelect)) {
             rolarParaFinalDoFormulario();
         }
     }
