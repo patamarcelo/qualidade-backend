@@ -236,17 +236,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
         atualizarEstadoBotoesRemoverDefensivo();
 
-        // Foca automaticamente no campo do defensivo recém criado
-        if (scrollAteFinal || focarNovoSelect) {
-            setTimeout(() => {
-                if (scrollAteFinal) {
-                    rolarParaFinalDoFormulario();
-                }
+        // Mantém o foco no contexto do clique para ativar o teclado mobile.
+        if (focarNovoSelect && novoSelect.tomselect) {
+            novoSelect.tomselect.focus();
+        }
 
-                if (focarNovoSelect && novoSelect.tomselect) {
-                    novoSelect.tomselect.focus();
-                }
-            }, 120);
+        if (scrollAteFinal) {
+            rolarParaFinalDoFormulario();
         }
     }
 
@@ -298,7 +294,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 const linha = event.target.closest('.defensivo-group');
                 const doseInput = linha.querySelector("input[name='dosage_value']");
                 if (doseInput) {
-                    setTimeout(() => doseInput.focus(), 50);
+                    doseInput.focus();
                 }
             }
         }
