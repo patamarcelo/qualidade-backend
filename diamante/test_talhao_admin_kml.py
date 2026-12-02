@@ -57,3 +57,20 @@ class TalhaoKMLTests(SimpleTestCase):
         obj.map_geo_points = []
         with self.assertRaises(ValueError):
             export_talhoes_kml([obj])
+
+    def test_partial_export_skips_invalid_talhoes(self):
+        points, _ = polygon_geometry(read_kml_candidates(kml("L05"))[0])
+        invalid = SimpleNamespace(id_talhao="L01", id_unico="50L01", map_geo_points=None)
+        valid = SimpleNamespace(id_talhao="L05", id_unico="50L05", fazenda="Ouro Branco", map_geo_points=points)
+        content, count, skipped = export_talhoes_kml([invalid, valid], allow_partial=True)
+        self.assertEqual(count, 1)
+        self.assertEqual(skipped, ["L01 (50L01)"])
+        ns = {"k": "http://www.opengis.net/kml/2.2"}
+        root = ET.fromstring(content)
+        self.assertEqual(len(root.findall(".//k:Polygon", ns)), 1)
+        self.assertIn("L01 (50L01)", root.find("k:Document/k:description", ns).text)
+
+    def test_partial_export_rejects_when_all_invalid(self):
+        invalid = SimpleNamespace(id_talhao="L01", id_unico="50L01", map_geo_points=[])
+        with self.assertRaisesMessage(ValueError, "Nenhum talhão selecionado possui contorno válido"):
+            export_talhoes_kml([invalid], allow_partial=True)

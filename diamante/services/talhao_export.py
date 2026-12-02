@@ -1,6 +1,7 @@
 """Export Talhao records, preserving geometry separately from the cadastral sheet."""
 import json
 from io import BytesIO
+from xml.etree import ElementTree as ET
 from types import SimpleNamespace
 from shapely.geometry import Polygon
 from openpyxl import Workbook
@@ -60,8 +61,9 @@ def export_talhoes_excel(talhoes):
     return output.getvalue()
 
 
-def export_talhoes_kml(talhoes):
+def export_talhoes_kml(talhoes, *, allow_partial=False):
     geometries = []
+    skipped = []
     for talhao in talhoes:
         name = f"{talhao.id_talhao} ({talhao.id_unico})"
         geometry = talhao.map_geo_points
@@ -76,9 +78,31 @@ def export_talhoes_kml(talhoes):
             if not shape.is_valid or shape.area <= 0:
                 raise ValueError
         except (TypeError, ValueError, AttributeError, OverflowError):
-            raise ValueError(f"Talhão {name}: contorno ausente ou inválido.") from None
+            if not allow_partial:
+                raise ValueError(f"Talhão {name}: contorno ausente ou inválido.") from None
+            skipped.append(name)
+            continue
         geometries.append(SimpleNamespace(
             name=talhao.id_talhao, farm_name=str(talhao.fazenda),
             points=geometry, is_closed=True,
         ))
-    return export_farm_polygons_kml(geometries)
+    if not geometries:
+        details = f" ({', '.join(skipped)})" if skipped else ""
+        raise ValueError(f"Nenhum talhão selecionado possui contorno válido{details}.")
+    content = export_farm_polygons_kml(geometries)
+    if not allow_partial:
+        return content
+    if skipped:
+        # The download does not render Django messages immediately. Also record
+        # omitted records in the KML Document description for auditing.
+        namespace = "http://www.opengis.net/kml/2.2"
+        root = ET.fromstring(content)
+        document = root.find(f"{{{namespace}}}Document")
+        description = ET.Element(f"{{{namespace}}}description")
+        description.text = (
+            f"Exportados: {len(geometries)}. Ignorados: {len(skipped)}. "
+            f"Contorno ausente ou inválido: {', '.join(skipped)}."
+        )
+        document.insert(1, description)
+        content = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return content, len(geometries), skipped

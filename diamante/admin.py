@@ -1029,11 +1029,22 @@ class TalhaoAdmin(admin.ModelAdmin):
     def export_selected_kml(self, request, queryset):
         from .services.talhao_export import export_talhoes_kml
         try:
-            content = export_talhoes_kml(queryset.select_related("fazenda__fazenda").iterator())
+            content, exported_count, skipped = export_talhoes_kml(
+                queryset.select_related("fazenda__fazenda").iterator(), allow_partial=True
+            )
         except ValueError as exc:
             self.message_user(request, f"{exc} Nenhum talhão foi exportado.", level=messages.ERROR)
             return None
+        if skipped:
+            self.message_user(
+                request,
+                f"KML gerado com {exported_count} talhão(ões). "
+                f"{len(skipped)} ignorado(s): {', '.join(skipped)} (contorno ausente ou inválido).",
+                level=messages.WARNING,
+            )
         response = HttpResponse(content, content_type="application/vnd.google-earth.kml+xml")
+        response["X-KML-Exported-Count"] = str(exported_count)
+        response["X-KML-Skipped-Count"] = str(len(skipped))
         response["Content-Disposition"] = 'attachment; filename="talhoes_selecionados.kml"'
         return response
 
