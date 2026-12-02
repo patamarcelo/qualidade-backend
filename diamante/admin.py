@@ -1004,6 +1004,39 @@ class TalhaoAdmin(admin.ModelAdmin):
     list_filter = ("draw_default",)
     ordering = ("id_talhao",)
     search_fields = ["id_talhao", "id_unico", "area_total", "modulo", "fazenda__nome"]
+    change_list_template = "admin/diamante/talhao/change_list.html"
+    actions = ("export_selected_excel", "export_selected_kml")
+
+    def changelist_view(self, request, extra_context=None):
+        response = super().changelist_view(request, extra_context=extra_context)
+        context = getattr(response, "context_data", None)
+        if context and "cl" in context:
+            total = context["cl"].queryset.aggregate(total=Sum("area_total"))["total"]
+            context["talhao_filtered_total"] = format(total or Decimal("0"), "f")
+        return response
+
+    @admin.action(description="Exportar selecionados para Excel (.xlsx)", permissions=["view"])
+    def export_selected_excel(self, request, queryset):
+        from .services.talhao_export import export_talhoes_excel
+        response = HttpResponse(
+            export_talhoes_excel(queryset.select_related("fazenda__fazenda").iterator()),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = 'attachment; filename="talhoes_selecionados.xlsx"'
+        return response
+
+    @admin.action(description="Exportar selecionados para KML (.kml)", permissions=["view"])
+    def export_selected_kml(self, request, queryset):
+        from .services.talhao_export import export_talhoes_kml
+        try:
+            content = export_talhoes_kml(queryset.select_related("fazenda__fazenda").iterator())
+        except ValueError as exc:
+            self.message_user(request, f"{exc} Nenhum talhão foi exportado.", level=messages.ERROR)
+            return None
+        response = HttpResponse(content, content_type="application/vnd.google-earth.kml+xml")
+        response["Content-Disposition"] = 'attachment; filename="talhoes_selecionados.kml"'
+        return response
+
 
 
 @admin.register(Cultura)

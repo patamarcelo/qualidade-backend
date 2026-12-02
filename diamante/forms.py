@@ -43,31 +43,54 @@ class TalhaoAdminForm(forms.ModelForm):
     kml_upload = forms.FileField(
         label="Importar KML",
         required=False,
-        help_text="Envie um arquivo .kml com um polígono. A importação substitui o contorno e limpa o centro anterior.",
+        help_text="Envie um KML com um ou mais polígonos. O contorno e o centro serão preenchidos ao salvar.",
+    )
+    kml_polygon = forms.CharField(
+        label="Polígono do KML",
+        required=False,
+        widget=forms.Select(choices=[("", "Identificar automaticamente")]),
+        help_text="Se houver vários polígonos sem correspondência única com o talhão, selecione o correto.",
     )
 
     class Meta:
         model = Talhao
         fields = "__all__"
 
+    class Media:
+        js = ("admin/js/talhao_kml_import.js",)
+
     def clean_kml_upload(self):
+        from .services.talhao_kml import read_kml_candidates
         upload = self.cleaned_data["kml_upload"]
         if not upload:
             return None
         if not upload.name.lower().endswith(".kml"):
             raise ValidationError("Envie um arquivo com extensão .kml.")
+        if upload.size > 10 * 1024 * 1024:
+            raise ValidationError("O arquivo KML deve ter no máximo 10 MB.")
         try:
-            return parse_kml_polygon_points(upload.read())
+            return read_kml_candidates(upload.read())
         except (ParseError, DefusedXmlException) as exc:
             raise ValidationError("Não foi possível ler o XML do KML.") from exc
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 
     def clean(self):
+        from .services.talhao_kml import select_kml_polygon, polygon_geometry
         data = super().clean()
-        if data.get("kml_upload"):
-            data["map_geo_points"] = data["kml_upload"]
-            data["map_centro_id"] = None
+        candidates = data.get("kml_upload")
+        if candidates:
+            try:
+                polygon = select_kml_polygon(
+                    candidates, data.get("id_talhao"), data.get("id_unico"),
+                    data.get("kml_polygon"),
+                )
+                points, center = polygon_geometry(polygon)
+            except ValueError as exc:
+                self.add_error("kml_upload", str(exc))
+            else:
+                data["map_geo_points"] = points
+                data["map_centro_id"] = center
         return data
 
 

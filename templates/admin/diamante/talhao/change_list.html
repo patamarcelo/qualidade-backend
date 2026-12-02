@@ -1,0 +1,30 @@
+{% extends "admin/change_list.html" %}
+{% block extra_js %}
+{{ block.super }}
+<script>
+(function ($) {
+    "use strict";
+    const filteredTotal = Number("{{ talhao_filtered_total|escapejs }}") || 0;
+    function updateTotal() {
+        const across = $('#changelist-form input[name="select_across"]').toArray().some(el => el.value === "1");
+        let cents = 0;
+        $('#result_list tbody input[name="_selected_action"]:checked').each(function () {
+            const cell = this.closest("tr").querySelector(".field-area_total");
+            if (!cell) return;
+            let raw = cell.textContent.trim().replace(/\s/g, "");
+            if (raw.includes(",")) raw = raw.replace(/\./g, "").replace(",", ".");
+            const value = Number(raw);
+            if (Number.isFinite(value)) cents += Math.round(value * 100);
+        });
+        const total = across ? filteredTotal : cents / 100;
+        $(".select-result-total").text("Total Selecionado: " + total.toLocaleString("pt-BR", {
+            minimumFractionDigits: 2, maximumFractionDigits: 2
+        }) + " ha");
+    }
+    const scheduleUpdate = () => setTimeout(updateTotal, 0);
+    $(document).on("change click", '#result_list input[type="checkbox"], .actions .question a, .actions .clear a', scheduleUpdate);
+    $(document).on("draw.dt", "#result_list", scheduleUpdate);
+    $(scheduleUpdate);
+})(window.jQuery);
+</script>
+{% endblock %}
