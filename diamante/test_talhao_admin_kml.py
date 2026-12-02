@@ -51,7 +51,10 @@ class TalhaoKMLTests(SimpleTestCase):
         self.assertEqual(len(list(workbook["Coordenadas"].values)), len(points) + 1)
         workbook.close()
         ns = {"k": "http://www.opengis.net/kml/2.2"}
-        root = ET.fromstring(export_talhoes_kml([obj]))
+        content = export_talhoes_kml([obj])
+        self.assertIn(b'<kml xmlns="http://www.opengis.net/kml/2.2">', content)
+        self.assertNotIn(b"ns0:", content)
+        root = ET.fromstring(content)
         self.assertEqual(len(root.findall(".//k:Polygon", ns)), 1)
         self.assertEqual(len(root.findall(".//k:Point", ns)), 1)
         obj.map_geo_points = []
@@ -65,6 +68,8 @@ class TalhaoKMLTests(SimpleTestCase):
         content, count, skipped = export_talhoes_kml([invalid, valid], allow_partial=True)
         self.assertEqual(count, 1)
         self.assertEqual(skipped, ["L01 (50L01)"])
+        self.assertIn(b'<kml xmlns="http://www.opengis.net/kml/2.2">', content)
+        self.assertNotIn(b"ns0:", content)
         ns = {"k": "http://www.opengis.net/kml/2.2"}
         root = ET.fromstring(content)
         self.assertEqual(len(root.findall(".//k:Polygon", ns)), 1)

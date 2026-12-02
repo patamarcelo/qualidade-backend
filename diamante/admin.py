@@ -1005,6 +1005,7 @@ class TalhaoAdmin(admin.ModelAdmin):
     ordering = ("id_talhao",)
     search_fields = ["id_talhao", "id_unico", "area_total", "modulo", "fazenda__nome"]
     change_list_template = "admin/diamante/talhao/change_list.html"
+    change_form_template = "admin/diamante/talhao/change_form.html"
     actions = ("export_selected_excel", "export_selected_kml")
 
     def changelist_view(self, request, extra_context=None):

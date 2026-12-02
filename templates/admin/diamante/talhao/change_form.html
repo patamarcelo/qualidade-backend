@@ -1,0 +1,87 @@
+{% extends "admin/change_form.html" %}
+{% block extrahead %}
+    {{ block.super }}
+    {% if original.map_geo_points %}
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <style>
+            #talhao-map-preview { width: 100%; max-width: 680px; margin: 16px 0; }
+            #talhao-map-preview h3 { font-size: 1rem; font-weight: 600; margin-bottom: 8px; }
+            #talhao-map-canvas { height: 260px; width: 100%; border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; z-index: 0; }
+            #talhao-map-preview .talhao-map-label { font-weight: 700; font-size: 12px; text-align: center; }
+            #talhao-map-note { margin-top: 6px; font-size: .8rem; }
+        </style>
+    {% endif %}
+{% endblock %}
+{% block after_field_sets %}
+    {{ block.super }}
+    {% if original.map_geo_points %}
+        <section id="talhao-map-preview" aria-labelledby="talhao-map-title">
+            <h3 id="talhao-map-title">Mapa do talhão</h3>
+            <div id="talhao-map-canvas" aria-label="Mapa de satélite do talhão" hidden></div>
+            <div id="talhao-map-note" class="text-muted" role="status">Prévia do polígono cadastrado. Alterações no KML serão exibidas após salvar.</div>
+        </section>
+        {{ original.map_geo_points|json_script:"talhao-map-points" }}
+        {{ original.map_centro_id|json_script:"talhao-map-center" }}
+        {{ original.id_talhao|json_script:"talhao-map-label" }}
+        <script>
+        (function () {
+            "use strict";
+            const canvas = document.getElementById("talhao-map-canvas");
+            const note = document.getElementById("talhao-map-note");
+            const read = id => JSON.parse(document.getElementById(id).textContent);
+            function normalize(point) {
+                if (!point || typeof point !== "object" || Array.isArray(point)) return null;
+                const lat = point.latitude ?? point.lat;
+                const lng = point.longitude ?? point.lng ?? point.lon;
+                if (![lat, lng].every(v => typeof v === "number" || (typeof v === "string" && v.trim() !== ""))) return null;
+                const y = Number(lat), x = Number(lng);
+                if (!Number.isFinite(y) || !Number.isFinite(x) || Math.abs(y) > 90 || Math.abs(x) > 180) return null;
+                return [y, x];
+            }
+            function init() {
+                let map;
+                try {
+                    const raw = read("talhao-map-points");
+                    const points = Array.isArray(raw) ? raw.map(normalize) : [];
+                    if (points.some(p => !p) || new Set(points.map(p => p.join(","))).size < 3) {
+                        note.textContent = "Coordenadas cadastradas inválidas para visualização.";
+                        return;
+                    }
+                    if (!window.L) {
+                        note.textContent = "Não foi possível carregar o Leaflet. Os dados cadastrados foram preservados.";
+                        return;
+                    }
+                    canvas.hidden = false;
+                    map = L.map(canvas, {scrollWheelZoom: false, maxZoom: 19});
+                    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+                        attribution: "Tiles © Esri", maxZoom: 19
+                    }).addTo(map);
+                    const polygon = L.polygon(points, {color: "#35b637", weight: 2, fillColor: "#35b637", fillOpacity: 0.22}).addTo(map);
+                    const center = normalize(read("talhao-map-center"));
+                    const label = document.createElement("span");
+                    label.textContent = String(read("talhao-map-label") ?? "");
+                    if (label.textContent) {
+                        const options = {permanent: true, direction: "center", className: "talhao-map-label"};
+                        if (center) L.tooltip(options).setLatLng(center).setContent(label).addTo(map);
+                        else polygon.bindTooltip(label, options);
+                    }
+                    const bounds = polygon.getBounds();
+                    map.fitBounds(bounds, {padding: [18, 18], maxZoom: 17});
+                    requestAnimationFrame(() => { map.invalidateSize(); map.fitBounds(bounds, {padding: [18, 18], maxZoom: 17}); });
+                    if (window.ResizeObserver) {
+                        const observer = new ResizeObserver(() => map.invalidateSize({pan: false}));
+                        observer.observe(canvas);
+                    }
+                } catch (error) {
+                    if (map) map.remove();
+                    canvas.hidden = true;
+                    note.textContent = "Não foi possível visualizar o mapa. Os dados cadastrados foram preservados.";
+                }
+            }
+            if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+            else init();
+        })();
+        </script>
+    {% endif %}
+{% endblock %}

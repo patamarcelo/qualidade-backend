@@ -1,7 +1,6 @@
 """Export Talhao records, preserving geometry separately from the cadastral sheet."""
 import json
 from io import BytesIO
-from xml.etree import ElementTree as ET
 from types import SimpleNamespace
 from shapely.geometry import Polygon
 from openpyxl import Workbook
@@ -89,20 +88,15 @@ def export_talhoes_kml(talhoes, *, allow_partial=False):
     if not geometries:
         details = f" ({', '.join(skipped)})" if skipped else ""
         raise ValueError(f"Nenhum talhão selecionado possui contorno válido{details}.")
-    content = export_farm_polygons_kml(geometries)
-    if not allow_partial:
-        return content
+    description = None
     if skipped:
-        # The download does not render Django messages immediately. Also record
-        # omitted records in the KML Document description for auditing.
-        namespace = "http://www.opengis.net/kml/2.2"
-        root = ET.fromstring(content)
-        document = root.find(f"{{{namespace}}}Document")
-        description = ET.Element(f"{{{namespace}}}description")
-        description.text = (
+        # Include omitted records in the original document, preserving its
+        # default KML namespace without a second serialization.
+        description = (
             f"Exportados: {len(geometries)}. Ignorados: {len(skipped)}. "
             f"Contorno ausente ou inválido: {', '.join(skipped)}."
         )
-        document.insert(1, description)
-        content = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    content = export_farm_polygons_kml(geometries, description=description)
+    if not allow_partial:
+        return content
     return content, len(geometries), skipped

@@ -6,7 +6,7 @@ from shapely.geometry import Polygon, LineString
 from xml.etree import ElementTree as ET
 
 
-def export_farm_polygons_kml(polygons, color="#35b637", opacity=50):
+def export_farm_polygons_kml(polygons, color="#35b637", opacity=50, *, description=None):
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color) or not 0 <= opacity <= 100:
         raise ValueError("Cor ou opacidade inválida.")
     rgb = color[1:]
@@ -15,6 +15,8 @@ def export_farm_polygons_kml(polygons, color="#35b637", opacity=50):
     root = ET.Element("kml", xmlns="http://www.opengis.net/kml/2.2")
     document = ET.SubElement(root, "Document")
     ET.SubElement(document, "name").text = "Polígonos selecionados"
+    if description:
+        ET.SubElement(document, "description").text = description
     style = ET.SubElement(document, "Style", id="polygon-style")
     line = ET.SubElement(style, "LineStyle")
     ET.SubElement(line, "color").text = "ff" + bgr
