@@ -4,15 +4,10 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.response import Response
-from rest_framework.authentication import TokenAuthentication
+from .authentication import PlannerFirebaseAuthentication, IsPlannerAdmin
 from ..models import Projeto, Talhao, Safra, Ciclo, Cultura, Variedade, Plantio
 from . import services
 from .geometry import serialize
-
-
-def require(request, *permissions):
-    if not request.user.has_perms(permissions):
-        raise PermissionDenied("Usuário sem permissão para esta operação.")
 
 
 def write(operation, *args):
@@ -25,8 +20,8 @@ def write(operation, *args):
 
 
 @api_view(["GET"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def options(request):
     return Response({
         "projetos": list(Projeto.objects.filter(ativo=True).order_by("nome").values("id", "nome", "id_d", "map_centro_id", "map_zoom")),
@@ -34,15 +29,13 @@ def options(request):
         "ciclos": list(Ciclo.objects.filter(ativo=True).order_by("ciclo").values("id", "ciclo")),
         "culturas": list(Cultura.objects.filter(ativo=True).order_by("cultura").values("id", "cultura", "map_color")),
         "variedades": list(Variedade.objects.filter(ativo=True, cultura__ativo=True).order_by("variedade").values("id", "variedade", "cultura_id")),
-        "permissions": {"create": request.user.has_perm("diamante.add_plantio"),
-                        "edit": request.user.has_perm("diamante.change_plantio"),
-                        "split": request.user.has_perms(["diamante.add_plantio", "diamante.add_talhao"])},
+         "permissions": {"create": True, "edit": True, "split": True},
     })
 
 
 @api_view(["GET"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def map_base(request):
     projeto = services.get_active(Projeto, request.query_params.get("projeto_id"), "projeto_id")
     rows = Talhao.objects.filter(fazenda=projeto, ativo=True, draw_default=True).order_by("id_talhao")
@@ -50,8 +43,8 @@ def map_base(request):
 
 
 @api_view(["GET"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def plantios(request):
     projeto, safra, ciclo = services.context(request.query_params)
     rows = services.active_plantios(projeto, safra, ciclo).select_related("talhao", "variedade__cultura")
@@ -59,34 +52,30 @@ def plantios(request):
 
 
 @api_view(["POST"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def create(request):
-    require(request, "diamante.add_plantio")
     return Response({"plantios": write(services.create_batch, request.data)}, status=201)
 
 
 @api_view(["POST"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def preview_split(request):
-    require(request, "diamante.add_plantio", "diamante.add_talhao")
     projeto, _, _ = services.context(request.data)
     origin, parts = services.division_parts(request.data, projeto)
     return Response({"origem": services.read_talhao(origin), "partes": [serialize(p) for p in parts]})
 
 
 @api_view(["POST"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def confirm_split(request):
-    require(request, "diamante.add_plantio", "diamante.add_talhao")
     return Response({"plantios": write(services.confirm_division, request.data)}, status=201)
 
 
 @api_view(["PATCH"])
-@authentication_classes([TokenAuthentication])
-@permission_classes([IsAuthenticated])
+@authentication_classes([PlannerFirebaseAuthentication])
+@permission_classes([IsAuthenticated, IsPlannerAdmin])
 def geometry(request, pk):
-    require(request, "diamante.change_plantio")
     return Response({"plantio": write(services.edit_geometry, pk, request.data)})
