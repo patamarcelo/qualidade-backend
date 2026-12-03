@@ -79,9 +79,10 @@ def create_plantio(projeto, safra, ciclo, t, variety, shape, area=None, protecte
     if Plantio.objects.filter(safra=safra, ciclo=ciclo, talhao=t).exists():
         raise ValidationError(f"Já existe plantio para {t.id_talhao} nesta safra/ciclo.")
     geo = serialize(shape)
+    initial_area = planned_area(area, geo["area_ha"])
     p = Plantio(safra=safra, ciclo=ciclo, talhao=t, variedade=variety,
-                area_planejamento_plantio=planned_area(area, geo["area_ha"]),
-                area_colheita=Decimal("0.00"), map_geo_points=geo["map_geo_points"],
+                area_planejamento_plantio=initial_area,
+                area_colheita=initial_area, map_geo_points=geo["map_geo_points"],
                 map_centro_id=geo["map_centro_id"], farmbox_update_geometry=not protected,
                 replantio=replantio)
     p.full_clean()
@@ -235,7 +236,7 @@ def branch_names(projeto, origin, count):
 def division_preview(data):
     projeto, safra, ciclo = context(data)
     origin, source, parts, areas = division_parts(data, projeto, safra, ciclo)
-    actual = nonnegative_area(source.area_colheita or 0) if source else Decimal("0")
+    actual = nonnegative_area(source.area_colheita or 0) if source and (source.inicializado_plantio or source.finalizado_plantio) else Decimal("0")
     suggestions = allocation(actual, parts)
     return {
         "origem": read_talhao(origin),
@@ -286,8 +287,9 @@ def confirm_division(data, actor=None):
     reason = str(data.get("motivo") or "").strip()
     if source and (not reason or len(reason) > 250):
         raise ValidationError("Informe o motivo da subdivisão (até 250 caracteres).")
-    total_actual = nonnegative_area(source.area_colheita or 0) if source else Decimal("0")
-    kept_actual = Decimal("0")
+    started = bool(source and (source.inicializado_plantio or source.finalizado_plantio))
+    total_actual = nonnegative_area(source.area_colheita or 0) if started else Decimal("0")
+    kept_actual = areas[retained]
     if source:
         if source.finalizado_plantio:
             kept_actual = allocation(total_actual, shapes)[retained]
@@ -299,8 +301,6 @@ def confirm_division(data, actor=None):
             if (kept_actual > total_actual or kept_actual > areas[retained] or
                     total_actual - kept_actual > remaining_planned):
                 raise ValidationError("Área plantada mantida incompatível com as áreas original e recortada.")
-        elif total_actual != 0:
-            raise ValidationError("Plantio não iniciado com área plantada positiva. Corrija os dados antes da divisão.")
     used = {origin.id_unico.casefold()}
     result = []
     retained_plantio = source
@@ -308,6 +308,7 @@ def confirm_division(data, actor=None):
               "geometria": source.map_geo_points if source else origin.map_geo_points,
               "centro": source.map_centro_id if source else origin.map_centro_id,
               "area_planejada": str(sum(areas)), "area_plantada": str(total_actual),
+              "area_colheita": str(source.area_colheita) if source else None,
               "modificado": source.modificado.isoformat() if source else origin.modificado.isoformat()}
     for i, (entry, shape, area) in enumerate(zip(entries, shapes, areas)):
         name = str(entry.get("id_talhao") or "").strip()
@@ -344,7 +345,9 @@ def confirm_division(data, actor=None):
     event = {"data": timezone.now().isoformat(), "usuario": actor,
              "motivo": reason or "Divisão do mapa base", "antes": before,
              "partes": [{"plantio_id": p.pk, "talhao_id": p.talhao_id, "id_talhao": p.talhao.id_talhao,
-                         "area_planejada": str(p.area_planejamento_plantio), "area_plantada": str(p.area_colheita),
+                         "area_planejada": str(p.area_planejamento_plantio),
+                         "area_colheita": str(p.area_colheita),
+                         "area_plantada": str(p.area_colheita if p.inicializado_plantio or p.finalizado_plantio else Decimal("0")),
                          "geometria": p.map_geo_points, "centro": p.map_centro_id} for p in result]}
     history = list(retained_plantio.planner_divisoes or [])
     history.append(event)
@@ -376,6 +379,8 @@ def edit_geometry(pk, data):
     mode = data.get("area_mode", "none")
     if mode == "planned":
         p.area_planejamento_plantio = planned_area(None, geo["area_ha"])
+        if not p.inicializado_plantio and not p.finalizado_plantio:
+            p.area_colheita = p.area_planejamento_plantio
     elif mode == "planted":
         if not p.inicializado_plantio:
             raise ValidationError("Plantio ainda não iniciado.")

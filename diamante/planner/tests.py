@@ -1,8 +1,9 @@
 from decimal import Decimal
+from unittest.mock import patch, MagicMock
 from django.test import SimpleTestCase
 from rest_framework.exceptions import ValidationError
 from shapely.geometry import Polygon
-from .services import allocation, nonnegative_area
+from .services import allocation, nonnegative_area, create_plantio
 
 
 class PlannerAllocationTests(SimpleTestCase):
@@ -19,3 +20,15 @@ class PlannerAllocationTests(SimpleTestCase):
             with self.assertRaises(ValidationError):
                 nonnegative_area(value)
         self.assertEqual(nonnegative_area("0"), Decimal("0.00"))
+
+
+    @patch("diamante.planner.services.Plantio")
+    def test_create_populates_both_area_fields(self, model):
+        model.objects.filter.return_value.exists.return_value = False
+        shape = Polygon([(0, 0), (.01, 0), (.01, .01), (0, .01)])
+        for protected in (False, True):
+            create_plantio(MagicMock(), MagicMock(), MagicMock(), MagicMock(),
+                           MagicMock(), shape, area="48.38", protected=protected)
+            fields = model.call_args.kwargs
+            self.assertEqual(fields["area_planejamento_plantio"], Decimal("48.38"))
+            self.assertEqual(fields["area_colheita"], Decimal("48.38"))
