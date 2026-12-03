@@ -762,6 +762,8 @@ class Plantio(Base):
         help_text="Apontar caso tenha ocorrido replantio nesta Parcela / Safra / Ciclo",
     )
     
+    planner_divisoes = models.JSONField(default=list, blank=True, editable=False)
+
     farmbox_update_geometry = models.BooleanField(
         "Atualizar geometria via Farmbox", default=True
     )

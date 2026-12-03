@@ -7,7 +7,6 @@ from rest_framework.response import Response
 from rest_framework.authentication import TokenAuthentication
 from ..models import Projeto, Talhao, Safra, Ciclo, Cultura, Variedade, Plantio
 from . import services
-from .geometry import serialize
 
 
 def require(request, *permissions):
@@ -36,7 +35,8 @@ def options(request):
         "variedades": list(Variedade.objects.filter(ativo=True, cultura__ativo=True).order_by("variedade").values("id", "variedade", "cultura_id")),
         "permissions": {"create": request.user.has_perm("diamante.add_plantio"),
                         "edit": request.user.has_perm("diamante.change_plantio"),
-                        "split": request.user.has_perms(["diamante.add_plantio", "diamante.add_talhao"])},
+                        "split": request.user.has_perms(["diamante.add_plantio", "diamante.add_talhao"]),
+                        "split_plantio": request.user.has_perms(["diamante.add_plantio", "diamante.add_talhao", "diamante.change_plantio"])},
     })
 
 
@@ -71,9 +71,9 @@ def create(request):
 @permission_classes([IsAuthenticated])
 def preview_split(request):
     require(request, "diamante.add_plantio", "diamante.add_talhao")
-    projeto, _, _ = services.context(request.data)
-    origin, parts = services.division_parts(request.data, projeto)
-    return Response({"origem": services.read_talhao(origin), "partes": [serialize(p) for p in parts]})
+    if request.data.get("plantio_id") is not None:
+        require(request, "diamante.change_plantio")
+    return Response(write(services.division_preview, request.data))
 
 
 @api_view(["POST"])
@@ -81,7 +81,9 @@ def preview_split(request):
 @permission_classes([IsAuthenticated])
 def confirm_split(request):
     require(request, "diamante.add_plantio", "diamante.add_talhao")
-    return Response({"plantios": write(services.confirm_division, request.data)}, status=201)
+    if request.data.get("plantio_id") is not None:
+        require(request, "diamante.change_plantio")
+    return Response({"plantios": write(services.confirm_division, request.data, request.user.get_username())}, status=201)
 
 
 @api_view(["PATCH"])
