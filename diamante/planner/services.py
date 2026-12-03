@@ -108,8 +108,9 @@ def create_batch(data):
             raise ValidationError("Selecione um talhão do mapa base.")
         if existing_for_base(projeto, safra, ciclo, t):
             raise ValidationError("Talhão já ocupado nesta safra/ciclo.")
-        variety = get_active(Variedade, entry.get("variedade_id"), "variedade_id")
-        if not variety.cultura.ativo:
+        variety_id = entry.get("variedade_id")
+        variety = None if variety_id is None or variety_id == "" else get_active(Variedade, variety_id, "variedade_id")
+        if variety is not None and not variety.cultura.ativo:
             raise ValidationError("Cultura inativa.")
         shape = polygon(t.map_geo_points)
         check_overlap(shape, existing)
