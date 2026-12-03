@@ -251,6 +251,10 @@ class Talhao(Base):
 
     map_centro_id = models.JSONField(null=True, blank=True)
     map_geo_points = models.JSONField(null=True, blank=True)
+    talhao_origem = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="subtalhoes",
+    )
     draw_default = models.BooleanField(
         "Exibir no mapa base da fazenda",
         default=False,
@@ -758,6 +762,11 @@ class Plantio(Base):
         help_text="Apontar caso tenha ocorrido replantio nesta Parcela / Safra / Ciclo",
     )
     
+    planner_divisoes = models.JSONField(default=list, blank=True, editable=False)
+
+    farmbox_update_geometry = models.BooleanField(
+        "Atualizar geometria via Farmbox", default=True
+    )
     farmbox_update = models.BooleanField(
         "Atualziar via Farmbox",
         default=True,
