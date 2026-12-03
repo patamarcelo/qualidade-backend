@@ -2868,7 +2868,7 @@ class PlantioAdmin(ExtraButtonsMixin, AdminConfirmMixin, admin.ModelAdmin):
                     ),
                     ("data_prevista_colheita", "data_prevista_plantio", 'data_prevista_colheita_real'),
                     ("plantio_descontinuado",),
-                    ("farmbox_update",),
+                    ("farmbox_update", "farmbox_update_geometry"),
                     ("acompanhamento_medias",),
                     ("observacao",),
                 )
