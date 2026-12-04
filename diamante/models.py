@@ -320,6 +320,23 @@ class Defensivo(Base):
         return self.produto
 
 
+class AgrofitProduto(models.Model):
+    registro_mapa = models.CharField("Registro MAPA", max_length=40, unique=True)
+    marcas_comerciais = models.JSONField("Marcas comerciais", default=list)
+    busca_normalizada = models.TextField("Busca normalizada", blank=True)
+    dados_completos = models.JSONField("Resposta integral Agrofit", default=dict)
+    ativo = models.BooleanField("Presente no catálogo", default=True, db_index=True)
+    sincronizado_em = models.DateTimeField("Última sincronização")
+
+    class Meta:
+        verbose_name = "Produto Agrofit"
+        verbose_name_plural = "Catálogo Agrofit"
+        ordering = ["registro_mapa"]
+
+    def __str__(self):
+        return " / ".join(self.marcas_comerciais) or self.registro_mapa
+
+
 class Cultura(Base):
     cultura = models.CharField(
         "Cultura", max_length=100, help_text="Cultura", unique=True
