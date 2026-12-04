@@ -10,11 +10,13 @@ import re
 import unicodedata
 
 import requests
-from django.core.cache import cache
+from django.core.cache import cache, caches
 
 TOKEN_URL = "https://api.cnptia.embrapa.br/token"
 CATALOG_URL = "https://api.cnptia.embrapa.br/agrofit/v1/produtos-formulados"
 CATALOG_KEY = "agrofit:catalog:v2"
+catalog_cache = caches["agrofit"]
+UNIT_MAP = {"liquido": "l_ha", "solido": "kg_ha", "unidade": "un_ha"}
 CATALOG_TTL = 86400
 STALE_TTL = 7 * CATALOG_TTL
 MAX_PAGES = 200
@@ -122,6 +124,7 @@ def _suggestions(rows, term):
                 "formulacao_agrofit": formula,
                 "tipo": kind,
                 "formulacao": formulation,
+                "unidade_medida": UNIT_MAP.get(formulation),
             })
     return sorted(results, key=lambda x: (
         not _normalize(x["produto"]).startswith(normalized_term),
@@ -183,14 +186,17 @@ def _download_catalog():
 
 def _read_catalog_cache():
     global _catalog_memory
-    if _catalog_memory is not None:
+    if _catalog_memory is not None and time.time() < _catalog_memory["updated_at"] + CATALOG_TTL:
         return _catalog_memory
-    payload = cache.get(CATALOG_KEY)
+    payload = catalog_cache.get(CATALOG_KEY)
     if payload is not None:
         try:
-            _catalog_memory = json.loads(gzip.decompress(payload))
+            snapshot = json.loads(gzip.decompress(payload))
+            if isinstance(snapshot, dict) and isinstance(snapshot.get("rows"), list) and isinstance(snapshot.get("updated_at"), (int, float)):
+                if _catalog_memory is None or snapshot["updated_at"] > _catalog_memory["updated_at"]:
+                    _catalog_memory = snapshot
         except (OSError, ValueError, TypeError):
-            return None
+            pass
     return _catalog_memory
 
 
@@ -212,7 +218,7 @@ def get_catalog():
             raise
         snapshot = {"updated_at": time.time(), "rows": rows}
         _catalog_memory = snapshot
-        cache.set(CATALOG_KEY, gzip.compress(json.dumps(
+        catalog_cache.set(CATALOG_KEY, gzip.compress(json.dumps(
             snapshot, ensure_ascii=False, separators=(",", ":")
         ).encode("utf-8")), STALE_TTL)
         return rows
