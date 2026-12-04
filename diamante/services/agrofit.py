@@ -225,6 +225,13 @@ def _build_products(rows, synced_at):
     return products
 
 
+def _sync_due(last, now):
+    """Compare local calendar dates so the daily 04:00 job does not slip a day."""
+    return last is None or (
+        timezone.localdate(now) - timezone.localdate(last) >= SYNC_INTERVAL
+    )
+
+
 def sync_catalog(force=False):
     """Synchronize at most every ten days unless explicitly forced.
 
@@ -240,7 +247,7 @@ def sync_catalog(force=False):
         last = AgrofitProduto.objects.filter(ativo=True).aggregate(
             latest=Max("sincronizado_em")
         )["latest"]
-        if not force and last and timezone.now() - last < SYNC_INTERVAL:
+        if not force and not _sync_due(last, timezone.now()):
             return {"status": "skipped", "last_sync": last.isoformat()}
 
         rows = _download_catalog()
