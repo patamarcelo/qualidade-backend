@@ -283,6 +283,22 @@ REST_AUTH_SERIALIZERS = {
     "USER_DETAILS_SERIALIZER": "path.to.custom.UserSerializer",
 }
 
+# Keep the default Django cache unchanged; share only the public Agrofit catalog
+# between workers on the same host. A persistent mount can be configured if needed.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+    },
+    "agrofit": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.environ.get(
+            "AGROFIT_CACHE_DIR", os.path.join("/tmp", "qualidade-agrofit-cache")
+        ),
+        "TIMEOUT": 86400,
+        "OPTIONS": {"MAX_ENTRIES": 20},
+    },
+}
+
 STATICFILES_DIRS = [os.path.join(BASE_DIR, "static")]
 STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles")
 # STATICFILES_STORAGE = "whitenoise.storage.CompressedStaticFilesStorage"
