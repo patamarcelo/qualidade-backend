@@ -1,11 +1,10 @@
 """Diagnóstico e edição isolada dos contornos oficiais do mapa base."""
 from itertools import combinations
 from django.db import transaction
-from django.db.models import Q
 from rest_framework.exceptions import ValidationError
 from shapely.geometry import mapping
 from shapely.ops import unary_union
-from ..models import Projeto, Talhao, Plantio
+from ..models import Projeto, Talhao
 from .geometry import polygon, serialize, area_m2, TOLERANCE_M2
 from .services import get_active, read_talhao
 
@@ -93,12 +92,9 @@ def save(pk, data):
     if result["conflitos"]:
         names = ", ".join(c["talhoes"][1]["nome"] for c in result["conflitos"])
         raise ValidationError("Área sobreposta aos talhões base: " + names + ". Corrija antes de salvar.")
-    # Legacy plantios without an independent geometry may fall back to this base.
-    # Do not silently change their effective historical contour.
-    if Plantio.objects.filter(talhao_id=pk).filter(
-        Q(map_geo_points__isnull=True) | Q(map_geo_points=[]) | Q(map_geo_points=None) | Q(map_geo_points={})
-    ).exists():
-        raise ValidationError("Há plantios sem geometria própria vinculados a este talhão. Regularize os contornos desses plantios antes de alterar o mapa base.")
+    # Base geometry is independent of Plantio records. Do not update or
+    # block on legacy plantios without their own contour. The existing
+    # overlap check for plantios may fall back to the current base geometry.
     geo = result["geometria"]
     row.map_geo_points = geo["map_geo_points"]
     row.map_centro_id = geo["map_centro_id"]

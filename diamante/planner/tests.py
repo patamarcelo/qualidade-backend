@@ -67,3 +67,31 @@ class BaseGeometryTests(SimpleTestCase):
         from .base_geometry import evaluate
         with self.assertRaises(ValidationError):
             evaluate(self.a, {"modificado": "stale", "map_geo_points": self.a.map_geo_points}, [])
+
+
+    @patch("diamante.planner.base_geometry.read_talhao")
+    @patch("diamante.planner.base_geometry.evaluate")
+    @patch("diamante.planner.base_geometry.base_rows")
+    @patch("diamante.planner.base_geometry.Projeto")
+    @patch("diamante.planner.base_geometry.get_base")
+    def test_base_save_only_updates_base_geometry(self, get_base, projeto, base_rows,
+                                                  evaluate, read_talhao):
+        from .base_geometry import save
+        row = MagicMock(pk=1, fazenda_id=50)
+        row.area_total = Decimal("48.38")
+        get_base.return_value = row
+        qs = base_rows.return_value
+        qs.select_for_update.return_value.get.return_value = row
+        qs.exclude.return_value.select_for_update.return_value = []
+        points = self.points(0, .009)
+        center = {"lat": .005, "lng": .0045}
+        evaluate.return_value = {"conflitos": [],
+                                 "geometria": {"map_geo_points": points, "map_centro_id": center}}
+        with patch("diamante.models.Plantio.objects") as plantios:
+            result = save.__wrapped__(1, {"map_geo_points": points})
+            self.assertEqual(plantios.mock_calls, [])
+        row.save.assert_called_once_with(update_fields=["map_geo_points", "map_centro_id", "modificado"])
+        self.assertEqual(row.area_total, Decimal("48.38"))
+        self.assertEqual(row.map_geo_points, points)
+        self.assertEqual(row.map_centro_id, center)
+        self.assertEqual(result, read_talhao.return_value)
