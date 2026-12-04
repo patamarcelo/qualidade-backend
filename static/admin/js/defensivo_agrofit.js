@@ -8,7 +8,7 @@
         const status = document.createElement("div");
         status.className = "agrofit-status";
         status.setAttribute("role", "status");
-        status.textContent = "Digite 3 ou mais caracteres para consultar o Agrofit ou cadastre manualmente.";
+        status.textContent = "Digite 3 ou mais caracteres para buscar no catálogo Agrofit ou cadastre manualmente.";
         const list = document.createElement("div");
         list.id = "agrofit-results";
         list.setAttribute("role", "listbox");
@@ -89,7 +89,7 @@
         }
         async function search(term, version) {
             controller = new AbortController();
-            status.textContent = "Consultando Agrofit...";
+            status.textContent = "Buscando no catálogo Agrofit...";
             try {
                 const url = new URL(input.dataset.agrofitUrl, window.location.origin);
                 url.searchParams.set("term", term);
@@ -110,7 +110,7 @@
             cancel();
             const term = input.value.trim();
             if (term.length < 3) {
-                status.textContent = "Digite 3 ou mais caracteres para consultar o Agrofit.";
+                status.textContent = "Digite 3 ou mais caracteres para buscar no catálogo Agrofit.";
                 return;
             }
             const version = generation;
@@ -120,12 +120,7 @@
             if (metadata) metadata.value = "";
             schedule();
         });
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "button agrofit-search-button";
-        button.textContent = "Consultar Agrofit";
-        root.insertBefore(button, status);
-        button.addEventListener("click", () => { input.focus(); schedule(); });
+
         input.addEventListener("keydown", e => {
             if (e.key === "Escape") { cancel(); return; }
             if (list.hidden) return;
