@@ -1,5 +1,10 @@
 """Read-only client for the official Embrapa Agrofit API."""
 import hashlib
+import gzip
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import unicodedata
@@ -8,7 +13,13 @@ import requests
 from django.core.cache import cache
 
 TOKEN_URL = "https://api.cnptia.embrapa.br/token"
-SEARCH_URL = "https://api.cnptia.embrapa.br/agrofit/v1/search/produtos-formulados"
+CATALOG_URL = "https://api.cnptia.embrapa.br/agrofit/v1/produtos-formulados"
+CATALOG_KEY = "agrofit:catalog:v2"
+CATALOG_TTL = 86400
+STALE_TTL = 7 * CATALOG_TTL
+MAX_PAGES = 200
+_catalog_lock = threading.Lock()
+_catalog_memory = None
 TIMEOUT = (3, 8)
 TYPE_MAP = {name: name for name in (
     "acaricida", "adjuvante", "fertilizante", "fungicida", "herbicida",
@@ -118,31 +129,97 @@ def _suggestions(rows, term):
     ))[:40]
 
 
+def _catalog_page(page, token):
+    response = requests.get(
+        CATALOG_URL, params={"page": page},
+        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        timeout=TIMEOUT, allow_redirects=False,
+    )
+    if response.status_code == 401:
+        token = _token(force=True)
+        response = requests.get(
+            CATALOG_URL, params={"page": page},
+            headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+            timeout=TIMEOUT, allow_redirects=False,
+        )
+    data = _check_response(response)
+    if not isinstance(data, list) or not data:
+        raise AgrofitError("Página inválida ou vazia no catálogo Agrofit.")
+    return data, response.headers.get("X-Pages")
+
+
+def _compact(rows):
+    fields = ("numero_registro", "marca_comercial", "titular_registro",
+              "classe_categoria_agronomica", "formulacao", "ingrediente_ativo")
+    return [{key: row.get(key) for key in fields} for row in rows
+            if isinstance(row, dict)]
+
+
+def _download_catalog():
+    try:
+        first, total = _catalog_page(1, _token())
+        try:
+            pages = int(total)
+        except (ValueError, TypeError) as exc:
+            raise AgrofitError("O Agrofit não informou a paginação do catálogo.") from exc
+        if not 1 <= pages <= MAX_PAGES:
+            raise AgrofitError("Quantidade de páginas inesperada no Agrofit.")
+        rows = _compact(first)
+        if pages > 1:
+            token = _token()
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                for data, reported_pages in executor.map(
+                    lambda page: _catalog_page(page, token), range(2, pages + 1)
+                ):
+                    if reported_pages is not None and str(reported_pages) != str(pages):
+                        raise AgrofitError("A paginação do Agrofit mudou durante a consulta.")
+                    rows.extend(_compact(data))
+        if not rows:
+            raise AgrofitError("O catálogo Agrofit está vazio.")
+        return rows
+    except requests.RequestException as exc:
+        raise AgrofitError("Não foi possível carregar o catálogo Agrofit. Tente novamente ou cadastre manualmente.") from exc
+
+
+def _read_catalog_cache():
+    global _catalog_memory
+    if _catalog_memory is not None:
+        return _catalog_memory
+    payload = cache.get(CATALOG_KEY)
+    if payload is not None:
+        try:
+            _catalog_memory = json.loads(gzip.decompress(payload))
+        except (OSError, ValueError, TypeError):
+            return None
+    return _catalog_memory
+
+
+def get_catalog():
+    """Refresh on demand, never replace a complete snapshot with partial data."""
+    global _catalog_memory
+    snapshot = _read_catalog_cache()
+    if snapshot and time.time() < snapshot["updated_at"] + CATALOG_TTL:
+        return snapshot["rows"]
+    with _catalog_lock:
+        snapshot = _read_catalog_cache()
+        if snapshot and time.time() < snapshot["updated_at"] + CATALOG_TTL:
+            return snapshot["rows"]
+        try:
+            rows = _download_catalog()
+        except AgrofitError:
+            if snapshot and time.time() < snapshot["updated_at"] + STALE_TTL:
+                return snapshot["rows"]
+            raise
+        snapshot = {"updated_at": time.time(), "rows": rows}
+        _catalog_memory = snapshot
+        cache.set(CATALOG_KEY, gzip.compress(json.dumps(
+            snapshot, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")), STALE_TTL)
+        return rows
+
+
 def search_products(term):
     term = term.strip()
     if len(term) < 3 or len(term) > 100:
         return []
-    key = "agrofit:search:v1:" + hashlib.sha256(term.casefold().encode()).hexdigest()
-    cached = cache.get(key)
-    if cached is not None:
-        return cached
-    try:
-        token = _token()
-        for attempt in range(2):
-            response = requests.get(
-                SEARCH_URL, params={"marca_comercial": term, "page": 1},
-                headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
-                timeout=TIMEOUT, allow_redirects=False,
-            )
-            if response.status_code == 401 and attempt == 0:
-                token = _token(force=True)
-                continue
-            break
-        data = _check_response(response)
-    except requests.RequestException as exc:
-        raise AgrofitError("Não foi possível consultar o Agrofit. Tente novamente ou cadastre manualmente.") from exc
-    if not isinstance(data, list):
-        raise AgrofitError("Formato inesperado na resposta do Agrofit.")
-    results = _suggestions(data, term)
-    cache.set(key, results, 3600)
-    return results
+    return _suggestions(get_catalog(), term)
