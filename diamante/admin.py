@@ -82,6 +82,7 @@ from qualidade_project.settings import DEBUG
 from usuario.models import CustomUsuario as User
 
 from .models import (
+    AgrofitProduto,
     Aplicacao,
     AppFarmboxIntegration,
     BackgroundTaskStatus,
@@ -4399,6 +4400,32 @@ class OperacaoAdmin(admin.ModelAdmin):
             return f"{obj.maquina.nome} ({obj.maquina.fazenda.nome})"
         return obj.maquina.nome
     get_maquina_display.short_description = "Máquina"
+@admin.register(AgrofitProduto)
+class AgrofitProdutoAdmin(admin.ModelAdmin):
+    list_display = ("registro_mapa", "nome_comercial", "ativo", "sincronizado_em")
+    list_filter = ("ativo",)
+    search_fields = ("registro_mapa", "busca_normalizada")
+    readonly_fields = ("registro_mapa", "marcas_comerciais", "busca_normalizada",
+                       "dados_completos", "ativo", "sincronizado_em")
+
+    @admin.display(description="Marcas comerciais")
+    def nome_comercial(self, obj):
+        return " / ".join(obj.marcas_comerciais)
+
+    def get_search_results(self, request, queryset, search_term):
+        from .services.agrofit import _normalize
+        return super().get_search_results(request, queryset, _normalize(search_term))
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Defensivo)
 class DefensivoAdmin(admin.ModelAdmin):
     list_display = ("produto", "tipo", 'id_farmbox', 'unidade_medida')
@@ -4431,7 +4458,7 @@ class DefensivoAdmin(admin.ModelAdmin):
         return form
 
     def agrofit_search(self, request):
-        from .services.agrofit import AgrofitError, get_catalog, search_products
+        from .services.agrofit import AgrofitError, search_products
         if request.method != "GET":
             return JsonResponse({"error": "Método não permitido."}, status=405)
         if not (self.has_add_permission(request) or self.has_change_permission(request)):
@@ -4441,8 +4468,7 @@ class DefensivoAdmin(admin.ModelAdmin):
             return JsonResponse({"error": "Termo de pesquisa muito longo."}, status=400)
         try:
             if request.GET.get("warmup") == "1":
-                get_catalog()
-                return JsonResponse({"ready": True})
+                return JsonResponse({"ready": AgrofitProduto.objects.filter(ativo=True).exists()})
             results = search_products(term)
         except AgrofitError as exc:
             return JsonResponse({"error": str(exc)}, status=exc.status)

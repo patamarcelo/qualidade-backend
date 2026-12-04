@@ -1,27 +1,26 @@
 """Read-only client for the official Embrapa Agrofit API."""
 import hashlib
-import gzip
-import json
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import unicodedata
 
 import requests
-from django.core.cache import cache, caches
+from django.core.cache import cache
+from django.db import connection, transaction
+from django.db.models import Max
+from django.utils import timezone
+from datetime import timedelta
+
+from diamante.models import AgrofitProduto
 
 TOKEN_URL = "https://api.cnptia.embrapa.br/token"
 CATALOG_URL = "https://api.cnptia.embrapa.br/agrofit/v1/produtos-formulados"
-CATALOG_KEY = "agrofit:catalog:v2"
-catalog_cache = caches["agrofit"]
 UNIT_MAP = {"liquido": "l_ha", "solido": "kg_ha", "unidade": "un_ha"}
-CATALOG_TTL = 86400
-STALE_TTL = 7 * CATALOG_TTL
+SYNC_INTERVAL = timedelta(days=10)
+SYNC_LOCK_ID = 777103
+VERSION_URL = "https://api.cnptia.embrapa.br/agrofit/v1/versao"
 MAX_PAGES = 200
-_catalog_lock = threading.Lock()
-_catalog_memory = None
 TIMEOUT = (3, 8)
 TYPE_MAP = {name: name for name in (
     "acaricida", "adjuvante", "fertilizante", "fungicida", "herbicida",
@@ -151,81 +150,129 @@ def _catalog_page(page, token):
     return data, response.headers.get("X-Pages")
 
 
-def _compact(rows):
-    fields = ("numero_registro", "marca_comercial", "titular_registro",
-              "classe_categoria_agronomica", "formulacao", "ingrediente_ativo")
-    return [{key: row.get(key) for key in fields} for row in rows
-            if isinstance(row, dict)]
+def _version(token):
+    response = requests.get(
+        VERSION_URL,
+        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        timeout=TIMEOUT, allow_redirects=False,
+    )
+    if response.status_code == 401:
+        response = requests.get(
+            VERSION_URL,
+            headers={"Authorization": "Bearer " + _token(force=True), "Accept": "application/json"},
+            timeout=TIMEOUT, allow_redirects=False,
+        )
+    data = _check_response(response)
+    try:
+        version = data[0]
+        count = int(version["total_produtos_formulados"])
+        if count <= 0:
+            raise ValueError("empty catalog")
+        return version.get("data_ultima_atualizacao"), count
+    except (TypeError, KeyError, IndexError, ValueError) as exc:
+        raise AgrofitError("Metadados inválidos do catálogo Agrofit.") from exc
 
 
 def _download_catalog():
+    """Download all pages and verify count and version before saving anything."""
     try:
-        first, total = _catalog_page(1, _token())
+        token = _token()
+        version = _version(token)
+        first, total = _catalog_page(1, token)
         try:
             pages = int(total)
         except (ValueError, TypeError) as exc:
             raise AgrofitError("O Agrofit não informou a paginação do catálogo.") from exc
         if not 1 <= pages <= MAX_PAGES:
             raise AgrofitError("Quantidade de páginas inesperada no Agrofit.")
-        rows = _compact(first)
+        rows = list(first)
         if pages > 1:
-            token = _token()
             with ThreadPoolExecutor(max_workers=6) as executor:
                 for data, reported_pages in executor.map(
                     lambda page: _catalog_page(page, token), range(2, pages + 1)
                 ):
-                    if reported_pages is not None and str(reported_pages) != str(pages):
+                    if str(reported_pages) != str(pages):
                         raise AgrofitError("A paginação do Agrofit mudou durante a consulta.")
-                    rows.extend(_compact(data))
-        if not rows:
-            raise AgrofitError("O catálogo Agrofit está vazio.")
+                    rows.extend(data)
+        if len(rows) != version[1] or _version(_token()) != version:
+            raise AgrofitError("O catálogo Agrofit está incompleto ou mudou durante a sincronização.")
         return rows
     except requests.RequestException as exc:
-        raise AgrofitError("Não foi possível carregar o catálogo Agrofit. Tente novamente ou cadastre manualmente.") from exc
+        raise AgrofitError("Não foi possível carregar o catálogo Agrofit.") from exc
 
 
-def _read_catalog_cache():
-    global _catalog_memory
-    if _catalog_memory is not None and time.time() < _catalog_memory["updated_at"] + CATALOG_TTL:
-        return _catalog_memory
-    payload = catalog_cache.get(CATALOG_KEY)
-    if payload is not None:
-        try:
-            snapshot = json.loads(gzip.decompress(payload))
-            if isinstance(snapshot, dict) and isinstance(snapshot.get("rows"), list) and isinstance(snapshot.get("updated_at"), (int, float)):
-                if _catalog_memory is None or snapshot["updated_at"] > _catalog_memory["updated_at"]:
-                    _catalog_memory = snapshot
-        except (OSError, ValueError, TypeError):
-            pass
-    return _catalog_memory
+def _build_products(rows, synced_at):
+    products = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise AgrofitError("Registro inválido no catálogo Agrofit.")
+        registration = str(row.get("numero_registro") or "").strip()
+        names = _strings(row.get("marca_comercial"))
+        if not registration or len(registration) > 40 or registration in seen:
+            raise AgrofitError("Registro MAPA ausente, inválido ou duplicado no catálogo.")
+        seen.add(registration)
+        products.append(AgrofitProduto(
+            registro_mapa=registration,
+            marcas_comerciais=names,
+            busca_normalizada="\\n".join(_normalize(name) for name in names),
+            dados_completos=row,
+            ativo=True,
+            sincronizado_em=synced_at,
+        ))
+    if not products:
+        raise AgrofitError("O catálogo Agrofit está vazio.")
+    return products
 
 
-def get_catalog():
-    """Refresh on demand, never replace a complete snapshot with partial data."""
-    global _catalog_memory
-    snapshot = _read_catalog_cache()
-    if snapshot and time.time() < snapshot["updated_at"] + CATALOG_TTL:
-        return snapshot["rows"]
-    with _catalog_lock:
-        snapshot = _read_catalog_cache()
-        if snapshot and time.time() < snapshot["updated_at"] + CATALOG_TTL:
-            return snapshot["rows"]
-        try:
-            rows = _download_catalog()
-        except AgrofitError:
-            if snapshot and time.time() < snapshot["updated_at"] + STALE_TTL:
-                return snapshot["rows"]
-            raise
-        snapshot = {"updated_at": time.time(), "rows": rows}
-        _catalog_memory = snapshot
-        catalog_cache.set(CATALOG_KEY, gzip.compress(json.dumps(
-            snapshot, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")), STALE_TTL)
-        return rows
+def sync_catalog(force=False):
+    """Synchronize at most every ten days unless explicitly forced.
+
+    PostgreSQL session advisory lock prevents overlapping manual/cron downloads.
+    All external calls finish before the atomic database replacement.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s)", [SYNC_LOCK_ID])
+        acquired = cursor.fetchone()[0]
+    if not acquired:
+        return {"status": "busy"}
+    try:
+        last = AgrofitProduto.objects.filter(ativo=True).aggregate(
+            latest=Max("sincronizado_em")
+        )["latest"]
+        if not force and last and timezone.now() - last < SYNC_INTERVAL:
+            return {"status": "skipped", "last_sync": last.isoformat()}
+
+        rows = _download_catalog()
+        synced_at = timezone.now()
+        products = _build_products(rows, synced_at)
+        registrations = [item.registro_mapa for item in products]
+
+        with transaction.atomic():
+            AgrofitProduto.objects.bulk_create(
+                products, batch_size=250, update_conflicts=True,
+                unique_fields=["registro_mapa"],
+                update_fields=["marcas_comerciais", "busca_normalizada",
+                               "dados_completos", "ativo", "sincronizado_em"],
+            )
+            inactive = AgrofitProduto.objects.filter(ativo=True).exclude(
+                registro_mapa__in=registrations
+            ).update(ativo=False)
+        return {"status": "synced", "total": len(products),
+                "inactivated": inactive, "last_sync": synced_at.isoformat()}
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s)", [SYNC_LOCK_ID])
 
 
 def search_products(term):
+    """The autocomplete never contacts the external API."""
     term = term.strip()
     if len(term) < 3 or len(term) > 100:
         return []
-    return _suggestions(get_catalog(), term)
+    active = AgrofitProduto.objects.filter(ativo=True)
+    rows = list(active.filter(busca_normalizada__contains=_normalize(term))
+                .values_list("dados_completos", flat=True))
+    if not rows and not active.exists():
+        raise AgrofitError("Catálogo Agrofit ainda não sincronizado. Cadastro manual disponível.", 503)
+    return _suggestions(rows, term)

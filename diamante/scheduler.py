@@ -259,6 +259,13 @@ def job_run_opscheckin_personal_reminder_coordinator_daily_actions():
     )
 
 
+def job_sync_agrofit():
+    from diamante.services.agrofit import sync_catalog
+    result = _run_job_with_db_guard("sync_agrofit", sync_catalog)
+    logger.info("[Agrofit] Resultado da sincronização: %s", result)
+    return result
+
+
 def job_delete_old_job_executions():
     return _run_job_with_db_guard(
         "delete_old_job_executions",
@@ -564,6 +571,19 @@ def start():
             # =================================================================
             # GRUPO G — MANUTENÇÃO
             # =================================================================
+            # Daily local DB check; download only when ten days have elapsed.
+            scheduler.add_job(
+                job_sync_agrofit,
+                "cron",
+                hour=4,
+                minute=0,
+                id="sync_agrofit_catalog",
+                replace_existing=True,
+                misfire_grace_time=3600,
+                coalesce=True,
+                max_instances=1,
+            )
+
             scheduler.add_job(
                 job_delete_old_job_executions,
                 "cron",
