@@ -22,6 +22,10 @@
         input.setAttribute("aria-expanded", "false");
         let timer, controller, generation = 0, active = -1, results = [];
         const metadata = document.getElementById("id_agrofit_selection");
+        const warmUrl = new URL(input.dataset.agrofitUrl, window.location.origin);
+        warmUrl.searchParams.set("warmup", "1");
+        fetch(warmUrl, {credentials: "same-origin", headers: {"Accept": "application/json"}})
+            .catch(() => {});
         function close() {
             list.hidden = true;
             input.setAttribute("aria-expanded", "false");
@@ -38,7 +42,7 @@
             cancel();
             input.value = row.produto;
             if (metadata) metadata.value = row.selection_token || "";
-            for (const field of ["tipo", "formulacao"]) {
+            for (const field of ["tipo", "formulacao", "unidade_medida"]) {
                 const select = document.getElementById("id_" + field);
                 if (select && row[field] && Array.from(select.options).some(o => o.value === row[field])) {
                     select.value = row[field];
@@ -114,7 +118,7 @@
                 return;
             }
             const version = generation;
-            timer = setTimeout(() => search(term, version), 400);
+            timer = setTimeout(() => search(term, version), 250);
         }
         input.addEventListener("input", () => {
             if (metadata) metadata.value = "";
