@@ -4431,7 +4431,7 @@ class DefensivoAdmin(admin.ModelAdmin):
         return form
 
     def agrofit_search(self, request):
-        from .services.agrofit import AgrofitError, search_products
+        from .services.agrofit import AgrofitError, get_catalog, search_products
         if request.method != "GET":
             return JsonResponse({"error": "Método não permitido."}, status=405)
         if not (self.has_add_permission(request) or self.has_change_permission(request)):
@@ -4440,6 +4440,9 @@ class DefensivoAdmin(admin.ModelAdmin):
         if len(term) > 100:
             return JsonResponse({"error": "Termo de pesquisa muito longo."}, status=400)
         try:
+            if request.GET.get("warmup") == "1":
+                get_catalog()
+                return JsonResponse({"ready": True})
             results = search_products(term)
         except AgrofitError as exc:
             return JsonResponse({"error": str(exc)}, status=exc.status)
