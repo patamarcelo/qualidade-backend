@@ -1,0 +1,10 @@
+.agrofit-autocomplete { max-width: 620px; min-width: 0; margin-top: 6px; }
+.agrofit-status { font-size: 12px; color: var(--body-quiet-color, #666); margin: 4px 0; }
+.agrofit-search-button { margin: 4px 0; }
+#agrofit-results { max-height: 280px; overflow-y: auto; border: 1px solid var(--border-color, #ccc); border-radius: 5px; background: var(--body-bg, #fff); }
+#agrofit-results[hidden] { display: none; }
+.agrofit-option { cursor: pointer; padding: 10px 12px; border-bottom: 1px solid var(--hairline-color, #eee); color: var(--body-fg, #222); }
+.agrofit-option:last-child { border-bottom: 0; }
+.agrofit-option strong, .agrofit-option small { display: block; overflow-wrap: anywhere; }
+.agrofit-option small { margin-top: 4px; color: var(--body-quiet-color, #666); }
+.agrofit-option:hover, .agrofit-option[aria-selected="true"] { background: var(--selected-row, #e7eff6); }
