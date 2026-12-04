@@ -4410,6 +4410,42 @@ class DefensivoAdmin(admin.ModelAdmin):
     exclude = ('observacao',)  # <-- aqui você informa o campo a excluir
 
 
+    class Media:
+        js = ("admin/js/defensivo_agrofit.js",)
+        css = {"all": ("admin/css/defensivo_agrofit.css",)}
+
+    def get_urls(self):
+        return [
+            path("agrofit/search/", self.admin_site.admin_view(self.agrofit_search),
+                 name="diamante_defensivo_agrofit_search"),
+        ] + super().get_urls()
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        form = super().get_form(request, obj, change=change, **kwargs)
+        if "produto" in form.base_fields and (
+            self.has_add_permission(request) if obj is None else self.has_change_permission(request, obj)
+        ):
+            form.base_fields["produto"].widget.attrs["data-agrofit-url"] = reverse(
+                "admin:diamante_defensivo_agrofit_search", current_app=self.admin_site.name
+            )
+        return form
+
+    def agrofit_search(self, request):
+        from .services.agrofit import AgrofitError, search_products
+        if request.method != "GET":
+            return JsonResponse({"error": "Método não permitido."}, status=405)
+        if not (self.has_add_permission(request) or self.has_change_permission(request)):
+            return JsonResponse({"error": "Sem permissão para consultar o Agrofit."}, status=403)
+        term = request.GET.get("term", "").strip()
+        if len(term) > 100:
+            return JsonResponse({"error": "Termo de pesquisa muito longo."}, status=400)
+        try:
+            results = search_products(term)
+        except AgrofitError as exc:
+            return JsonResponse({"error": str(exc)}, status=exc.status)
+        return JsonResponse({"results": results})
+
+
 class TipoDefensivoFilter(SimpleListFilter):
     title = "Tipo Defensivo"
     parameter_name = "tipo_defensivo"
