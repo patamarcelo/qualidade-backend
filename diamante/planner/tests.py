@@ -32,3 +32,38 @@ class PlannerAllocationTests(SimpleTestCase):
             fields = model.call_args.kwargs
             self.assertEqual(fields["area_planejamento_plantio"], Decimal("48.38"))
             self.assertEqual(fields["area_colheita"], Decimal("48.38"))
+
+
+class BaseGeometryTests(SimpleTestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        from datetime import datetime, timezone
+        self.a = SimpleNamespace(pk=1, id_talhao="A", modificado=datetime.now(timezone.utc),
+                                 map_geo_points=self.points(0, .01))
+        self.b = SimpleNamespace(pk=2, id_talhao="B", map_geo_points=self.points(.009, .02))
+
+    @staticmethod
+    def points(x1, x2):
+        return [{"lat": y, "lng": x} for x, y in [(x1, 0), (x2, 0), (x2, .01), (x1, .01)]]
+
+    def test_intersection_and_touching_boundary(self):
+        from .base_geometry import intersection_conflict, polygon
+        result = intersection_conflict(self.a, polygon(self.a.map_geo_points),
+                                       self.b, polygon(self.b.map_geo_points))
+        self.assertGreater(result["area_m2"], 1)
+        self.assertEqual(result["geometria"]["type"], "Polygon")
+        self.assertIsNone(intersection_conflict(self.a, polygon(self.a.map_geo_points),
+                                               self.b, polygon(self.points(.01, .02))))
+
+    def test_preview_trim_does_not_modify_original(self):
+        from .base_geometry import evaluate
+        result = evaluate(self.a, {"modificado": self.a.modificado.isoformat(),
+                                   "map_geo_points": self.a.map_geo_points, "recortar": True}, [self.b])
+        self.assertEqual(result["conflitos"], [])
+        self.assertLess(result["area_nova_m2"], result["area_anterior_m2"])
+        self.assertEqual(self.a.map_geo_points, self.points(0, .01))
+
+    def test_stale_geometry_rejected(self):
+        from .base_geometry import evaluate
+        with self.assertRaises(ValidationError):
+            evaluate(self.a, {"modificado": "stale", "map_geo_points": self.a.map_geo_points}, [])

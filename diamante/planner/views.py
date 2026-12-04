@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.authentication import TokenAuthentication
 from ..models import Projeto, Talhao, Safra, Ciclo, Cultura, Variedade, Plantio
-from . import services
+from . import services, base_geometry
 
 
 def require(request, *permissions):
@@ -35,6 +35,7 @@ def options(request):
         "variedades": list(Variedade.objects.filter(ativo=True, cultura__ativo=True).order_by("variedade").values("id", "variedade", "cultura_id")),
         "permissions": {"create": request.user.has_perm("diamante.add_plantio"),
                         "edit": request.user.has_perm("diamante.change_plantio"),
+                        "edit_base": request.user.has_perm("diamante.change_talhao"),
                         "split": request.user.has_perms(["diamante.add_plantio", "diamante.add_talhao"]),
                         "split_plantio": request.user.has_perms(["diamante.add_plantio", "diamante.add_talhao", "diamante.change_plantio"])},
     })
@@ -92,3 +93,20 @@ def confirm_split(request):
 def geometry(request, pk):
     require(request, "diamante.change_plantio")
     return Response({"plantio": write(services.edit_geometry, pk, request.data)})
+
+
+@api_view(["GET"])
+@authentication_classes([TokenAuthentication])
+@permission_classes([IsAuthenticated])
+def base_overlaps(request):
+    return Response(base_geometry.diagnose(request.query_params.get("projeto_id")))
+
+
+@api_view(["POST", "PATCH"])
+@authentication_classes([TokenAuthentication])
+@permission_classes([IsAuthenticated])
+def base_geometry_detail(request, pk):
+    require(request, "diamante.change_talhao")
+    if request.method == "POST":
+        return Response(write(base_geometry.preview, pk, request.data))
+    return Response({"talhao": write(base_geometry.save, pk, request.data)})
