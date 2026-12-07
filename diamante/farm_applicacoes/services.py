@@ -6,7 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from diamante.models import AppFarmboxIntegration, Defensivo, Plantio, Projeto
+from diamante.models import AppFarmboxIntegration, Defensivo, FarmApplicacoesSequence, Plantio, Projeto
 from opscheckin.models import Manager
 from qualidade_project.mongo_api import conect_mongo_db
 
@@ -182,7 +182,12 @@ def open_internal_application(data):
             record = AppFarmboxIntegration.objects.create(provider="farmapplicacoes",
                                                            app_fazenda=project.nome)
             application_id = -record.pk
-            code = f"AP{record.pk}"
+            sequence, _ = FarmApplicacoesSequence.objects.select_for_update().get_or_create(
+                projeto=project, safra_id=context[1]
+            )
+            sequence.last_number += 1
+            sequence.save(update_fields=["last_number"])
+            code = f"AP{sequence.last_number}"
             if collection.find_one({"id": application_id}, {"_id": 1}):
                 raise ValidationError("Identificador de aplicação já utilizado.")
             document = build_document(data, application_id, code, plantations, products, responsible, charge)

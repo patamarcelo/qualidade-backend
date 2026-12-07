@@ -5925,6 +5925,7 @@ class PlantioViewSet(viewsets.ModelViewSet):
     def get_map_plot_app_fetch_app(self, request, *args, **kwargs):
         cond_1 = Q(safra__safra="2025/2026", ciclo__ciclo__in=["2", "3"])
         cond_2 = Q(safra__safra="2026/2027", ciclo__ciclo="1")
+        cond_3 = Q(safra__safra="2027/2028", ciclo__ciclo="1")
         try:
             print('Start to get Data to plot MAP on APP ')
             query_data = (
@@ -5942,6 +5943,9 @@ class PlantioViewSet(viewsets.ModelViewSet):
                     "talhao__id_talhao",
                     "talhao__fazenda__nome",
                     "talhao__fazenda__id_farmbox",
+                    "talhao__fazenda_id",
+                    "talhao__map_geo_points",
+                    "talhao__map_centro_id",
                     "talhao__fazenda__map_centro_id",
                     "area_colheita",
                     "map_centro_id",
@@ -5959,12 +5963,13 @@ class PlantioViewSet(viewsets.ModelViewSet):
                     "finalizado_colheita",
                     "finalizado_plantio"
                 )
-                .filter(cond_1 | cond_2)
+                .filter(cond_1 | cond_2 | cond_3)
                 .filter(ativo=True)
             )
+            from diamante.farm_applicacoes.map_compat import normalize_map_rows
             response = {
                 "msg": f"Aplicação Aberta com sucesso!!!!",
-                "dados": query_data,
+                "dados": normalize_map_rows(query_data),
             }
             print('Data to plot map successfully sent')
             return Response(response, status=status.HTTP_200_OK)
@@ -6316,9 +6321,20 @@ class PlantioViewSet(viewsets.ModelViewSet):
             ).filter(ativo=True).filter(plantio_descontinuado=False)
 
             if farm_filter is not None:
-                base_qs = base_qs.filter(
-                    talhao__fazenda__id_farmbox=farm_filter
+                farm_name = str(request.data.get("farmName") or request.query_params.get("farmName") or "").strip()
+                project_candidates = Projeto.objects.filter(
+                    Q(id_farmbox=farm_filter) |
+                    Q(pk=farm_filter, id_farmbox__isnull=True)
                 )
+                if farm_name:
+                    project_candidates = project_candidates.filter(nome__iexact=farm_name)
+                else:
+                    # Preserve legacy callers that only send a Farmbox identifier.
+                    project_candidates = project_candidates.filter(id_farmbox=farm_filter)
+                project_ids = list(project_candidates.values_list("pk", flat=True)[:2])
+                if len(project_ids) != 1:
+                    return Response({"message": "Projeto não encontrado ou identificador ambíguo."}, status=400)
+                base_qs = base_qs.filter(talhao__fazenda_id=project_ids[0])
 
             meta = {
                 "farm": farm_filter,
@@ -6354,7 +6370,8 @@ class PlantioViewSet(viewsets.ModelViewSet):
                 # 6.1 Descobre pares de safra/ciclo presentes nos IDs
                 pairs = list(
                     base_qs
-                    .filter(id_farmbox__in=normalized_only_ids)
+                    .filter(Q(id_farmbox__in=normalized_only_ids) |
+                            Q(id_farmbox__isnull=True, pk__in=normalized_only_ids))
                     .values(
                         "safra__safra",
                         "ciclo__ciclo"
@@ -6419,6 +6436,9 @@ class PlantioViewSet(viewsets.ModelViewSet):
                 "talhao__id_talhao",
                 "talhao__fazenda__nome",
                 "talhao__fazenda__id_farmbox",
+                "talhao__fazenda_id",
+                "talhao__map_geo_points",
+                "talhao__map_centro_id",
                 "talhao__fazenda__map_centro_id",
                 "area_colheita",
                 "map_geo_points",
@@ -6436,11 +6456,12 @@ class PlantioViewSet(viewsets.ModelViewSet):
                 "finalizado_plantio",
             )
 
+            from diamante.farm_applicacoes.map_compat import normalize_map_rows
             return Response(
                 {
                     "msg": "Consulta realizada com sucesso!!",
                     "meta": meta,
-                    "data": data,
+                    "data": normalize_map_rows(data),
                 },
                 status=status.HTTP_200_OK
             )

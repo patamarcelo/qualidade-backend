@@ -1673,6 +1673,19 @@ class RegistroVisitas(Base):
     #     super().save(*args, **kwargs)
 
 
+class FarmApplicacoesSequence(models.Model):
+    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT)
+    safra = models.ForeignKey(Safra, on_delete=models.PROTECT)
+    last_number = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["projeto", "safra"], name="farmapp_sequence_project_season"),
+        ]
+        verbose_name = "Sequência FarmApplicacoes"
+        verbose_name_plural = "Sequências FarmApplicacoes"
+
+
 class AppFarmboxIntegration(Base):
     provider = models.CharField("Sistema de aplicações", max_length=20, choices=[("farmbox", "Farmbox"), ("farmapplicacoes", "FarmApplicacoes")], default="farmbox", db_index=True)
     app_nuumero = models.CharField('AP Número', max_length=200, null=True, blank=True)
