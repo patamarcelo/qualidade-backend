@@ -55,8 +55,11 @@ def recompute(doc, now):
     total = sum(totals.values(), Decimal(0))
     for item in doc.get("inputs", []):
         dose = decimal(item.get("sought_dosage_value", 0))
-        item["applied"] = float(total * dose)
-        item["applied_dosage_value"] = float(dose if total else 0)
+        excluded = set(item.get("farm_excluded_progress_ids", []))
+        eligible = sum((area(p["applied_area"]) for p in progresses
+                        if p["id"] not in excluded), Decimal(0))
+        item["applied"] = float(eligible * dose)
+        item["applied_dosage_value"] = float(dose if eligible else 0)
         item["updated_at"] = now
     dates = sorted(p["date"] for p in progresses)
     doc["first_movimentation_date"] = dates[0] if dates else None

@@ -97,11 +97,12 @@ def edit_plantations(doc, data, now, entry):
         item["updated_at"] = now
 
 def edit_inputs(doc, data, now, entry):
-    # Until versioned per-progression dosage is supported by all readers,
-    # do not change the mixture of an AP with execution or stock movements.
-    if doc.get("progresses") or locked_ids(doc) or doc.get("input_movimentations") or any(
-        decimal(r.get("applied", 0)) or decimal(r.get("consumed", 0)) for r in doc["inputs"]):
-        fail("Insumos bloqueados: existem progressões ou movimentações. Preserve o histórico de execução.")
+    # Append-only while execution exists: keep existing rows and doses intact.
+    history = doc.get("progresses", [])
+    protected = bool(history or locked_ids(doc) or doc.get("input_movimentations") or any(
+        decimal(r.get("applied", 0)) or decimal(r.get("consumed", 0)) for r in doc["inputs"]))
+    if any(p.get("source") != "farmapplicacoes" or not p.get("id") for p in history):
+        fail("Histórico de progressões incompatível com este módulo.")
     items = data.get("inputs")
     if not isinstance(items, list) or not items or len(items) >= 500:
         fail("Mantenha entre 1 e 499 insumos.")
@@ -118,6 +119,8 @@ def edit_inputs(doc, data, now, entry):
             if type(item["row_id"]) is not int or item["row_id"] not in existing:
                 fail("Insumo inválido.")
             row = deepcopy(existing[item["row_id"]])
+            if protected and dose != decimal(row["sought_dosage_value"]):
+                fail("Não altere a dosagem de insumos existentes após execução.")
         else:
             if type(item.get("defensivo_id")) is not int:
                 fail("Defensivo inválido.")
@@ -131,11 +134,14 @@ def edit_inputs(doc, data, now, entry):
                 "input": {"id": operational_id(p), "name": p.produto, "formulation": FORMULATIONS.get(p.formulacao),
                     "input_type_name": p.get_tipo_display(), "input_type_id": None, "updated_at": iso(p.modificado), "dosage_unit": unit},
                 "plantations_costs": [{"plantation_id": r["plantation"]["id"], "cost": 0} for r in doc["plantations"]]}
+            row["farm_excluded_progress_ids"] = [p["id"] for p in history]
         identity = row["input"]["id"]
         if identity in seen:
             fail("Insumo repetido.")
         seen.add(identity)
         row.update(position=i, sought_dosage_value=float(dose), sought_quantity=float(dose*total), updated_at=now)
         result.append(row)
+    if protected and not set(existing) <= {r["id"] for r in result}:
+        fail("Não remova insumos existentes após execução.")
     entry["previous_inputs"] = deepcopy(doc["inputs"])
     doc["inputs"] = result
