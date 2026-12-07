@@ -43,7 +43,7 @@ def catalog(doc, kind, search=""):
             qs = qs.filter(produto__icontains=search[:100])
         return {"inputs": [{"id": p.pk, "operational_id": operational_id(p),
             "name": p.produto, "category": p.get_tipo_display(), "unit": p.unidade_medida}
-            for p in qs.order_by("produto", "pk")[:100]]}
+            for p in qs.order_by("produto", "pk").iterator(chunk_size=1000)]}
     fail("Catálogo inválido.")
 
 def next_id(doc):
