@@ -47,6 +47,7 @@ farm_polygon_detail = FarmPolygonViewSet.as_view({
 })
 
 urlpatterns = [
+    path("farm-applicacoes/", include("diamante.farm_applicacoes.urls")),
     path("planner/", include("diamante.planner.urls")),
     path("polygons/", farm_polygon_list, name="farm-polygon-list"),
     path("polygons/<int:pk>/", farm_polygon_detail, name="farm-polygon-detail"),
