@@ -195,9 +195,37 @@ def application_action(request, project_id, application_id):
     if not isinstance(data, dict):
         raise ValidationError("Informe os dados da operação.")
     permission = {"progress": CLAIMS[1], "delete_progress": CLAIMS[2],
-                  "close": CLAIMS[3], "reopen": CLAIMS[3]}.get(data.get("action"))
+                  "close": CLAIMS[3], "reopen": CLAIMS[3],
+                  "edit_plantations": CLAIMS[2], "edit_inputs": CLAIMS[2]}.get(data.get("action"))
     if not permission:
         raise ValidationError("Operação inválida.")
     if claims.get(permission) is not True:
         raise PermissionDenied("Você não possui permissão para esta operação.")
     return Response(mutate_application(project.nome, app_id, data, actor.uid))
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def application_catalog(request, project_id, application_id, kind):
+    from .maintenance import catalog
+    claims, allowed = access(request)
+    if claims.get(CLAIMS[2]) is not True:
+        raise PermissionDenied("Permissão de edição necessária.")
+    project = allowed.filter(pk=project_id).first()
+    try:
+        app_id = int(application_id)
+    except (TypeError, ValueError):
+        raise NotFound("Aplicação não encontrada.")
+    if project is None or app_id >= 0:
+        raise NotFound("Aplicação não encontrada.")
+    collection = conect_mongo_db()[0]
+    try:
+        doc = collection.find_one({"id": app_id, "farmApplicacoes": True,
+            "plantations.0.plantation.farm_name": project.nome,
+            "plantations": {"$not": {"$elemMatch": {"plantation.farm_name": {"$ne": project.nome}}}}})
+    finally:
+        collection.database.client.close()
+    if not doc:
+        raise NotFound("Aplicação não encontrada.")
+    return Response(catalog(doc, kind, request.query_params.get("q", "")))

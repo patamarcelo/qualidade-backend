@@ -126,6 +126,14 @@ def change_document(original, data, uid, now):
             progress.remove(target)
         recompute(doc, now)
         doc["status"] = "sought"
+    elif action in ("edit_plantations", "edit_inputs"):
+        if status == "closed":
+            fail("Reabra a aplicação antes de editar.")
+        from .maintenance import edit_plantations, edit_inputs
+        if action == "edit_plantations":
+            edit_plantations(doc, data, now, entry)
+        else:
+            edit_inputs(doc, data, now, entry)
     elif action == "close":
         if status == "closed":
             fail("Aplicação já encerrada.")
