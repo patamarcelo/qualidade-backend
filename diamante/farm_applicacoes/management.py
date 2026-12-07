@@ -6,7 +6,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound, APIException, ValidationError
 from diamante.models import Projeto
 from qualidade_project.mongo_api import conect_mongo_db
-from kmltools.firebase_admin_init import init_firebase_admin
+from .firebase import get_farm_firebase_app
 
 CLAIMS = ("canAccessFarmApplicacoes", "canExecuteFarmApplicacoes", "canEditFarmApplicacoes", "canCloseFarmApplicacoes", "canCancelFarmApplicacoes")
 
@@ -16,12 +16,12 @@ def authenticated_user(request):
     if len(header) != 2 or header[0].lower() != "bearer":
         raise AuthenticationFailed("Entre com sua conta.")
     try:
-        init_firebase_admin()
+        app = get_farm_firebase_app()
     except Exception:
         raise APIException("Autenticação indisponível.")
     try:
-        decoded = auth.verify_id_token(header[1], check_revoked=True)
-        user = auth.get_user(decoded["uid"])
+        decoded = auth.verify_id_token(header[1], app=app, check_revoked=True)
+        user = auth.get_user(decoded["uid"], app=app)
     except Exception:
         raise AuthenticationFailed("Sessão inválida.")
     if user.disabled or (user.custom_claims or {}).get("isActive") is False:
@@ -81,7 +81,7 @@ def user_permissions(request, uid):
     if actor_claims.get("admin") is not True or actor_claims.get("farmApplicacoesOnly") is True:
         raise PermissionDenied("Permissão administrativa necessária.")
     try:
-        target = auth.get_user(uid)
+        target = auth.get_user(uid, app=get_farm_firebase_app())
     except auth.UserNotFoundError:
         raise NotFound("Usuário não encontrado.")
     claims = dict(target.custom_claims or {})
@@ -94,6 +94,6 @@ def user_permissions(request, uid):
             raise ValidationError("Remova a permissão administrativa antes de configurar acesso exclusivo.")
         if next_claims.get("farmApplicacoesOnly") is True and next_claims.get(CLAIMS[0]) is not True:
             raise ValidationError("Acesso exclusivo exige acesso ao FarmApplicacoes.")
-        auth.set_custom_user_claims(uid, next_claims)
+        auth.set_custom_user_claims(uid, next_claims, app=get_farm_firebase_app())
         claims = next_claims
     return Response({key: claims.get(key) is True for key in MANAGED_CLAIMS})
