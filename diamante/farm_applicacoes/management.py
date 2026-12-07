@@ -30,8 +30,8 @@ def authenticated_user(request):
     return user
 
 
-def access(request):
-    user = authenticated_user(request)
+def access(request, user=None):
+    user = user or authenticated_user(request)
     claims = user.custom_claims or {}
     if claims.get(CLAIMS[0]) is not True:
         raise PermissionDenied("Acesso ao FarmApplicacoes não liberado.")
@@ -172,3 +172,31 @@ def application_map(request, project_id, application_id):
         })
     return Response({"harvest": harvest, "cycle": cycle, "plantations": result,
                      "unmatched_count": len(set(selected) - matched)})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def application_action(request, project_id, application_id):
+    from .execution import mutate_application
+    actor = authenticated_user(request)
+    claims, allowed = access(request, actor)
+    project = allowed.filter(pk=project_id).first()
+    if project is None:
+        raise NotFound("Projeto não encontrado.")
+    try:
+        app_id = int(application_id)
+    except (ValueError, TypeError):
+        raise NotFound("Aplicação não encontrada.")
+    if app_id >= 0:
+        raise NotFound("Aplicação não encontrada.")
+    data = request.data
+    if not isinstance(data, dict):
+        raise ValidationError("Informe os dados da operação.")
+    permission = {"progress": CLAIMS[1], "delete_progress": CLAIMS[2],
+                  "close": CLAIMS[3], "reopen": CLAIMS[3]}.get(data.get("action"))
+    if not permission:
+        raise ValidationError("Operação inválida.")
+    if claims.get(permission) is not True:
+        raise PermissionDenied("Você não possui permissão para esta operação.")
+    return Response(mutate_application(project.nome, app_id, data, actor.uid))
