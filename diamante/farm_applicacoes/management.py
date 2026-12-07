@@ -4,7 +4,8 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound, APIException, ValidationError
-from diamante.models import Projeto
+from diamante.models import Projeto, Plantio
+from .services import operational_id
 from qualidade_project.mongo_api import conect_mongo_db
 from .firebase import get_farm_firebase_app
 
@@ -114,3 +115,60 @@ def project_catalog(request):
          "farmApplicacoesEnabled": project.farm_applicacoes_enabled}
         for project in projects
     ]})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def application_map(request, project_id, application_id):
+    """Read the selected internal AP and its project/harvest/cycle plantings."""
+    _, allowed = access(request)
+    project = allowed.filter(pk=project_id).first()
+    if project is None:
+        raise NotFound("Projeto não encontrado.")
+    try:
+        app_id = int(application_id)
+    except (ValueError, TypeError):
+        raise NotFound("Aplicação não encontrada.")
+    if app_id >= 0:
+        raise NotFound("Aplicação não encontrada.")
+    query = {"id": app_id, "farmApplicacoes": True,
+             "plantations.0.plantation.farm_name": project.nome,
+             "plantations": {"$not": {"$elemMatch": {"plantation.farm_name": {"$ne": project.nome}}}}}
+    collection = conect_mongo_db()[0]
+    try:
+        doc = collection.find_one(query, {"_id": 0, "plantations.plantation.geo_points": 0,
+                                          "plantations.plantation.plot.geo_points": 0})
+    finally:
+        collection.database.client.close()
+    if not doc:
+        raise NotFound("Aplicação não encontrada.")
+    rows = doc.get("plantations") or []
+    contexts = {(r.get("plantation", {}).get("harvest_name"),
+                 r.get("plantation", {}).get("cycle")) for r in rows}
+    if len(contexts) != 1:
+        raise ValidationError("Safra ou ciclo da aplicação inconsistente.")
+    harvest, cycle = next(iter(contexts))
+    if not harvest or cycle is None:
+        raise ValidationError("Safra ou ciclo indisponível.")
+    selected = {(r["plantation"].get("plot", {}).get("id"), r["plantation"].get("id")): r for r in rows}
+    plantings = Plantio.objects.filter(
+        talhao__fazenda=project, safra__safra=harvest, ciclo__ciclo=cycle,
+        ativo=True, plantio_descontinuado=False, talhao_desativado=False
+    ).select_related("talhao").order_by("talhao__id_talhao")
+    result = []
+    matched = set()
+    for planting in plantings:
+        key = (planting.talhao_id, operational_id(planting))
+        row = selected.get(key)
+        if row is not None:
+            matched.add(key)
+        result.append({
+            "id": planting.pk, "name": planting.talhao.id_talhao,
+            "geo_points": planting.map_geo_points or planting.talhao.map_geo_points or [],
+            "in_application": row is not None,
+            "sought_area": row.get("sought_area", 0) if row is not None else None,
+            "applied_area": row.get("applied_area", 0) if row is not None else None,
+        })
+    return Response({"harvest": harvest, "cycle": cycle, "plantations": result,
+                     "unmatched_count": len(set(selected) - matched)})

@@ -2,6 +2,7 @@ from django.urls import path
 from . import management
 
 urlpatterns = [
+    path("projects/<int:project_id>/applications/<str:application_id>/map/", management.application_map),
     path("project-catalog/", management.project_catalog),
     path("users/<str:uid>/permissions/", management.user_permissions),
     path("projects/", management.projects),
