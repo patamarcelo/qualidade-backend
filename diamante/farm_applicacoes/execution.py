@@ -149,6 +149,23 @@ def change_document(original, data, uid, now):
     return doc
 
 
+def application_summary(doc):
+    """Return the committed application without Mongo identifiers or geometry."""
+    result = {k: deepcopy(v) for k, v in doc.items()
+              if k not in ("_id", "plantations")}
+    result["plantations"] = []
+    for row in doc.get("plantations", []):
+        item = {k: deepcopy(v) for k, v in row.items() if k != "plantation"}
+        plantation = row.get("plantation", {})
+        item["plantation"] = {k: deepcopy(v) for k, v in plantation.items()
+                              if k not in ("geo_points", "plot")}
+        if "plot" in plantation:
+            item["plantation"]["plot"] = {k: deepcopy(v) for k, v in plantation["plot"].items()
+                                          if k != "geo_points"}
+        result["plantations"].append(item)
+    return result
+
+
 def mutate_application(project, app_id, data, uid):
     if app_id >= 0:
         raise NotFound("Aplicação não encontrada.")
@@ -162,12 +179,13 @@ def mutate_application(project, app_id, data, uid):
             raise NotFound("Aplicação não encontrada.")
         changed = change_document(original, data, uid, timezone.localtime().isoformat())
         if changed is None:
-            return {"ok": True, "already_processed": True}
+            return {"ok": True, "already_processed": True, "application": application_summary(original)}
         # Compare original version and scope; one atomic document replacement.
         guard = {**query, "_id": original["_id"], "updated_at": original.get("updated_at")}
         result = collection.replace_one(guard, changed)
         if result.modified_count != 1:
             raise Conflict()
-        return {"ok": True, "status": changed["status"], "updated_at": changed["updated_at"]}
+        return {"ok": True, "status": changed["status"], "updated_at": changed["updated_at"],
+                "application": application_summary(changed)}
     finally:
         collection.database.client.close()

@@ -165,6 +165,7 @@ def application_map(request, project_id, application_id):
             matched.add(key)
         result.append({
             "id": planting.pk, "name": planting.talhao.id_talhao,
+            "plot_id": planting.talhao_id, "plantation_id": operational_id(planting),
             "geo_points": planting.map_geo_points or planting.talhao.map_geo_points or [],
             "in_application": row is not None,
             "sought_area": row.get("sought_area", 0) if row is not None else None,
