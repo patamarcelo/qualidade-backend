@@ -3,7 +3,7 @@ from firebase_admin import auth
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound, APIException
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound, APIException, ValidationError
 from diamante.models import Projeto
 from qualidade_project.mongo_api import conect_mongo_db
 from kmltools.firebase_admin_init import init_firebase_admin
@@ -11,7 +11,7 @@ from kmltools.firebase_admin_init import init_firebase_admin
 CLAIMS = ("canAccessFarmApplicacoes", "canExecuteFarmApplicacoes", "canEditFarmApplicacoes", "canCloseFarmApplicacoes", "canCancelFarmApplicacoes")
 
 
-def access(request):
+def authenticated_user(request):
     header = request.headers.get("Authorization", "").split()
     if len(header) != 2 or header[0].lower() != "bearer":
         raise AuthenticationFailed("Entre com sua conta.")
@@ -24,8 +24,15 @@ def access(request):
         user = auth.get_user(decoded["uid"])
     except Exception:
         raise AuthenticationFailed("Sessão inválida.")
+    if user.disabled or (user.custom_claims or {}).get("isActive") is False:
+        raise PermissionDenied("Usuário desativado.")
+    return user
+
+
+def access(request):
+    user = authenticated_user(request)
     claims = user.custom_claims or {}
-    if user.disabled or claims.get("isActive") is False or claims.get(CLAIMS[0]) is not True:
+    if claims.get(CLAIMS[0]) is not True:
         raise PermissionDenied("Acesso ao FarmApplicacoes não liberado.")
     names = claims.get("projetosLiberados")
     names = [x for x in names if isinstance(x, str)] if isinstance(names, list) else []
@@ -60,3 +67,33 @@ def applications(request, project_id):
     finally:
         collection.database.client.close()
     return Response({"applications": rows, "limit": 200})
+
+
+MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly",)
+
+
+@api_view(["GET", "PATCH"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def user_permissions(request, uid):
+    actor = authenticated_user(request)
+    actor_claims = actor.custom_claims or {}
+    if actor_claims.get("admin") is not True or actor_claims.get("farmApplicacoesOnly") is True:
+        raise PermissionDenied("Permissão administrativa necessária.")
+    try:
+        target = auth.get_user(uid)
+    except auth.UserNotFoundError:
+        raise NotFound("Usuário não encontrado.")
+    claims = dict(target.custom_claims or {})
+    if request.method == "PATCH":
+        data = request.data
+        if not isinstance(data, dict) or not data or any(k not in MANAGED_CLAIMS or type(v) is not bool for k, v in data.items()):
+            raise ValidationError("Informe somente permissões FarmApplicacoes booleanas.")
+        next_claims = {**claims, **data}
+        if next_claims.get("farmApplicacoesOnly") is True and next_claims.get("admin") is True:
+            raise ValidationError("Remova a permissão administrativa antes de configurar acesso exclusivo.")
+        if next_claims.get("farmApplicacoesOnly") is True and next_claims.get(CLAIMS[0]) is not True:
+            raise ValidationError("Acesso exclusivo exige acesso ao FarmApplicacoes.")
+        auth.set_custom_user_claims(uid, next_claims)
+        claims = next_claims
+    return Response({key: claims.get(key) is True for key in MANAGED_CLAIMS})
