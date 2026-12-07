@@ -12,6 +12,11 @@ from .firebase import get_farm_firebase_app
 CLAIMS = ("canAccessFarmApplicacoes", "canExecuteFarmApplicacoes", "canEditFarmApplicacoes", "canCloseFarmApplicacoes", "canCancelFarmApplicacoes")
 
 
+def can_delete_application(user):
+    # Dedicated owner account; ordinary admin or delegated claims cannot grant deletion.
+    return user.uid == "FQWCzNnIteOofQDdodTR1W1ADSH3" and (user.custom_claims or {}).get("admin") is True
+
+
 def authenticated_user(request):
     header = request.headers.get("Authorization", "").split()
     if len(header) != 2 or header[0].lower() != "bearer":
@@ -45,8 +50,11 @@ def access(request, user=None):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def projects(request):
-    claims, allowed = access(request)
-    return Response({"permissions": {key: claims.get(key) is True for key in CLAIMS},
+    actor = authenticated_user(request)
+    claims, allowed = access(request, actor)
+    permissions = {key: claims.get(key) is True for key in CLAIMS}
+    permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
+    return Response({"permissions": permissions,
                      "projects": [{"id": p.pk, "name": p.nome, "farm": str(p.fazenda)} for p in allowed]})
 
 
@@ -199,7 +207,10 @@ def application_action(request, project_id, application_id):
                   "edit_plantations": CLAIMS[2], "edit_inputs": CLAIMS[2]}.get(data.get("action"))
     if not permission:
         raise ValidationError("Operação inválida.")
-    if claims.get(permission) is not True:
+    if data.get("action") == "delete_application":
+        if not can_delete_application(actor):
+            raise PermissionDenied("Exclusão exclusiva do superadministrador.")
+    elif claims.get(permission) is not True:
         raise PermissionDenied("Você não possui permissão para esta operação.")
     data = dict(data)
     data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
