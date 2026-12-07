@@ -195,7 +195,7 @@ def application_action(request, project_id, application_id):
     if not isinstance(data, dict):
         raise ValidationError("Informe os dados da operação.")
     permission = {"progress": CLAIMS[1], "delete_progress": CLAIMS[2],
-                  "close": CLAIMS[3], "reopen": CLAIMS[3],
+                  "close": CLAIMS[3], "reopen": CLAIMS[3], "delete_application": CLAIMS[4],
                   "edit_plantations": CLAIMS[2], "edit_inputs": CLAIMS[2]}.get(data.get("action"))
     if not permission:
         raise ValidationError("Operação inválida.")

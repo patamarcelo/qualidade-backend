@@ -260,6 +260,37 @@ def mutate_application(project, app_id, data, uid):
         original = collection.find_one(query)
         if original is None:
             raise NotFound("Aplicação não encontrada.")
+        if data.get("action") == "delete_application":
+            if data.get("version") != original.get("updated_at"):
+                raise Conflict()
+            if data.get("confirm_delete") is not True:
+                fail("Confirme a exclusão da aplicação.")
+            if original.get("status") not in ("sought", "active"):
+                fail("Somente aplicações abertas podem ser excluídas.")
+            if (original.get("input_movimentations") or
+                    any(decimal(r.get("consumed", 0) or 0) > 0 or
+                        (original.get("farm_schema_version") == 2 and decimal(r.get("applied", 0) or 0) > 0)
+                        for r in original.get("inputs", []) + original.get("farm_removed_inputs", []))):
+                fail("Aplicação com movimentação ou consumo de insumos não pode ser excluída.")
+            try:
+                operation_id = str(UUID(str(data.get("operation_id"))))
+            except (ValueError, TypeError, AttributeError):
+                fail("Identificador da operação inválido.")
+            # Preserve the complete original in a separate audit collection, invisible to legacy readers.
+            archive = collection.database["farm_applicacoes_deleted"]
+            archive.update_one({"_id": operation_id}, {"$setOnInsert": {
+                "application": original, "application_id": app_id, "project": project,
+                "deleted_by": uid, "requested_at": timezone.localtime().isoformat(),
+                "state": "pending"}}, upsert=True)
+            saved = archive.find_one({"_id": operation_id})
+            if saved.get("application_id") != app_id or saved.get("project") != project or saved.get("deleted_by") != uid or saved["application"].get("updated_at") != original.get("updated_at"):
+                raise Conflict()
+            guard = {**query, "_id": original["_id"], "updated_at": original.get("updated_at")}
+            result = collection.delete_one(guard)
+            if result.deleted_count != 1:
+                raise Conflict()
+            archive.update_one({"_id": operation_id}, {"$set": {"state": "deleted"}})
+            return {"ok": True, "deleted_id": app_id}
         changed = change_document(original, data, uid, timezone.localtime().isoformat())
         if changed is None:
             return {"ok": True, "already_processed": True, "application": application_summary(original)}
