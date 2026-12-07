@@ -1,0 +1,62 @@
+"""Read-only management API; deny by default and enforce project scope server-side."""
+from firebase_admin import auth
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound, APIException
+from diamante.models import Projeto
+from qualidade_project.mongo_api import conect_mongo_db
+from kmltools.firebase_admin_init import init_firebase_admin
+
+CLAIMS = ("canAccessFarmApplicacoes", "canExecuteFarmApplicacoes", "canEditFarmApplicacoes", "canCloseFarmApplicacoes", "canCancelFarmApplicacoes")
+
+
+def access(request):
+    header = request.headers.get("Authorization", "").split()
+    if len(header) != 2 or header[0].lower() != "bearer":
+        raise AuthenticationFailed("Entre com sua conta.")
+    try:
+        init_firebase_admin()
+    except Exception:
+        raise APIException("Autenticação indisponível.")
+    try:
+        decoded = auth.verify_id_token(header[1], check_revoked=True)
+        user = auth.get_user(decoded["uid"])
+    except Exception:
+        raise AuthenticationFailed("Sessão inválida.")
+    claims = user.custom_claims or {}
+    if user.disabled or claims.get("isActive") is False or claims.get(CLAIMS[0]) is not True:
+        raise PermissionDenied("Acesso ao FarmApplicacoes não liberado.")
+    names = claims.get("projetosLiberados")
+    names = [x for x in names if isinstance(x, str)] if isinstance(names, list) else []
+    projects = Projeto.objects.filter(nome__in=names, farm_applicacoes_enabled=True).select_related("fazenda")
+    return claims, projects
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def projects(request):
+    claims, allowed = access(request)
+    return Response({"permissions": {key: claims.get(key) is True for key in CLAIMS},
+                     "projects": [{"id": p.pk, "name": p.nome, "farm": str(p.fazenda)} for p in allowed]})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def applications(request, project_id):
+    _, allowed = access(request)
+    project = allowed.filter(pk=project_id).first()
+    if project is None:
+        raise NotFound("Projeto não encontrado.")
+    # Match exact project name as stored by the internal provider; avoid overlapping external/local IDs.
+    query = {"farmApplicacoes": True, "plantations.0.plantation.farm_name": project.nome,
+             "plantations": {"$not": {"$elemMatch": {"plantation.farm_name": {"$ne": project.nome}}}}}
+    collection = conect_mongo_db()[0]
+    try:
+        rows = list(collection.find(query, {"_id": 0, "plantations.plantation.geo_points": 0,
+                  "plantations.plantation.plot.geo_points": 0}).sort("date", -1).limit(200))
+    finally:
+        collection.database.client.close()
+    return Response({"applications": rows, "limit": 200})
