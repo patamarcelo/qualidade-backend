@@ -97,3 +97,20 @@ def user_permissions(request, uid):
         auth.set_custom_user_claims(uid, next_claims, app=get_farm_firebase_app())
         claims = next_claims
     return Response({key: claims.get(key) is True for key in MANAGED_CLAIMS})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def project_catalog(request):
+    """Administrative project catalog; does not grant access or mutate claims."""
+    actor = authenticated_user(request)
+    claims = actor.custom_claims or {}
+    if claims.get("admin") is not True or claims.get("farmApplicacoesOnly") is True:
+        raise PermissionDenied("Permissão administrativa necessária.")
+    projects = Projeto.objects.select_related("fazenda").order_by("nome")
+    return Response({"projects": [
+        {"id": project.pk, "name": project.nome, "farm": str(project.fazenda),
+         "farmApplicacoesEnabled": project.farm_applicacoes_enabled}
+        for project in projects
+    ]})
