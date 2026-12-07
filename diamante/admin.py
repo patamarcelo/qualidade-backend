@@ -1845,6 +1845,17 @@ def gerar_formulario_plantio(self, request, queryset):
 
 @admin.action(description="Abrir Aplicação no Farmbox")
 def abrir_aplicacao_farmbox(self, request, queryset):
+    return preparar_formulario_aplicacao(self, request, queryset, provider="farmbox")
+
+
+@admin.action(description="Abrir Aplicação no FarmApplicacoes")
+def abrir_aplicacao_farm_applicacoes(self, request, queryset):
+    return preparar_formulario_aplicacao(self, request, queryset, provider="farmapplicacoes")
+
+
+def preparar_formulario_aplicacao(self, request, queryset, provider):
+    internal = provider == "farmapplicacoes"
+    provider_label = "FarmApplicacoes" if internal else "Farmbox"
     # Otimização do queryset
     queryset = queryset.select_related(
         'safra',
@@ -1857,17 +1868,37 @@ def abrir_aplicacao_farmbox(self, request, queryset):
     id_to_obj = {str(obj.pk): obj for obj in queryset}
     ordered_queryset = [id_to_obj[pk] for pk in ids_in_order if pk in id_to_obj]
     
+    if not ordered_queryset:
+        self.message_user(request, "Selecione pelo menos um plantio.", level="error")
+        return
+    first = ordered_queryset[0]
+    project = first.talhao.fazenda
+    if any((p.talhao.fazenda_id, p.safra_id, p.ciclo_id) !=
+           (first.talhao.fazenda_id, first.safra_id, first.ciclo_id)
+           for p in ordered_queryset):
+        self.message_user(request, "Selecione plantios do mesmo projeto, safra e ciclo.", level="error")
+        return
+    if not getattr(project, "farm_applicacoes_enabled" if internal else "farmbox_enabled"):
+        self.message_user(request, f"{provider_label} não habilitado para este projeto.", level="error")
+        return
+    if not internal and (not project.id_farmbox or not first.safra.id_farmbox or
+                         any(not p.id_farmbox for p in ordered_queryset)):
+        self.message_user(request, "Existem cadastros sem ID Farmbox na seleção.", level="error")
+        return
+
     # Token do usuário autenticado
     user_token = Token.objects.get(user=request.user)
     
     choices_tipo = dict(TIPO_CHOICES)
     whens_tipo = [When(tipo=key, then=Value(val)) for key, val in TIPO_CHOICES]
 
+    defensivos_base = Defensivo.objects.filter(unidade_medida__isnull=False, ativo=True)
+    if not internal:
+        defensivos_base = defensivos_base.filter(id_farmbox__isnull=False)
     defensivos = (
-        Defensivo.objects
-        .filter(id_farmbox__isnull=False, unidade_medida__isnull=False,ativo=True)
+        defensivos_base
         .annotate(
-            id_farmbox_str=F("id_farmbox"),
+            id_farmbox_str=F("pk" if internal else "id_farmbox"),
             tipo_display=Case(*whens_tipo, output_field=CharField()),
             )
         .values("id_farmbox_str", "produto", "unidade_medida", 'formulacao', 'tipo_display')
@@ -1875,7 +1906,7 @@ def abrir_aplicacao_farmbox(self, request, queryset):
     # Área total e dados dos plantios
     total_area = sum(p.area_colheita for p in queryset)
     plantios_data = [
-        {"sought_area": float(p.area_colheita), "plantation_id": p.id_farmbox}
+        {"sought_area": float(p.area_colheita), "plantation_id": p.pk if internal else p.id_farmbox}
         for p in ordered_queryset
     ]
     
@@ -1892,6 +1923,7 @@ def abrir_aplicacao_farmbox(self, request, queryset):
             "defensivo__produto",
             "defensivo__tipo",
             "defensivo__id_farmbox",
+            "defensivo_id",
             "dose",
             "operacao",
             "operacao__estagio",
@@ -1936,7 +1968,7 @@ def abrir_aplicacao_farmbox(self, request, queryset):
         agrupado[prog_id]["__estagios__"][estagio]["itens"].append({
             "produto": r["defensivo__produto"],
             "tipo": r["defensivo__tipo"],
-            "id_farmbox": r["defensivo__id_farmbox"],
+            "id_farmbox": r["defensivo_id"] if internal else r["defensivo__id_farmbox"],
             "dose": float(r["dose"]) if r["dose"] is not None else None,
         })
 
@@ -1950,32 +1982,30 @@ def abrir_aplicacao_farmbox(self, request, queryset):
 
 
     # Dados do primeiro plantio (todos devem ter os mesmos dados de fazenda/safra nesse contexto)
-    first = queryset[0]
     projeto_nome = first.talhao.fazenda.nome    
     fazenda = first.talhao.fazenda.fazenda
 
     charge_id = (
-        fazenda.encarregado_farmbox.id_responsavel_farmbox
+        (fazenda.encarregado_farmbox_id if internal else fazenda.encarregado_farmbox.id_responsavel_farmbox)
         if fazenda.encarregado_farmbox_id
         else None
     )
 
     response_id = (
-        fazenda.responsavel_farmbox.id_responsavel_farmbox
+        (fazenda.responsavel_farmbox_id if internal else fazenda.responsavel_farmbox.id_responsavel_farmbox)
         if fazenda.responsavel_farmbox_id
         else None
     )
 
-    farm_id_farmbox = first.talhao.fazenda.id_farmbox
-    harvest_id_farm = first.safra.id_farmbox
+    farm_id_farmbox = project.pk if internal else project.id_farmbox
+    harvest_id_farm = first.safra.pk if internal else first.safra.id_farmbox
     
     
+    managers_base = Manager.objects.filter(is_active=True)
+    if not internal:
+        managers_base = managers_base.filter(id_responsavel_farmbox__isnull=False)
     managers = list(
-        Manager.objects
-        .filter(
-            is_active=True,
-            id_responsavel_farmbox__isnull=False,
-        )
+        managers_base
         .order_by("name")
         .values("id", "name", "phone_e164", "id_responsavel_farmbox")
     )
@@ -1988,7 +2018,10 @@ def abrir_aplicacao_farmbox(self, request, queryset):
         projeto_nome=projeto_nome,
         defensivos=defensivos,
         total_area=total_area,
-        action='abrir_aplicacao_farmbox',
+        action='abrir_aplicacao_farm_applicacoes' if internal else 'abrir_aplicacao_farmbox',
+        application_provider=provider,
+        provider_label=provider_label,
+        internal_application=internal,
         YOUR_TOKEN=user_token,
         CHARGE_ID=int(charge_id) if charge_id is not None else None,
         RESPONSE_ID=int(response_id) if response_id is not None else None,
@@ -2071,6 +2104,7 @@ class PlantioAdmin(ExtraButtonsMixin, AdminConfirmMixin, admin.ModelAdmin):
         export_plantio,
         area_aferida,
         abrir_aplicacao_farmbox,
+        abrir_aplicacao_farm_applicacoes,
         gerar_formulario_plantio,
         'update_data_prevista_plantio',
         'gerar_kml_aviacao',

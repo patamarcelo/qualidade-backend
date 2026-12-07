@@ -1045,10 +1045,12 @@
 {% block content %}
 <div class="container farmbox-page mt-4 pb-4">
     <div id="app-data"
-        data-harvest-id="{{ HARVEST_ID }}"
-        data-farm-id="{{ FARM_ID }}"
-        data-response-id="{{ RESPONSE_ID }}"
-        data-charge-id="{{ CHARGE_ID }}"
+        data-provider="{{ application_provider }}"
+        data-provider-label="{{ provider_label }}"
+        data-harvest-id="{{ HARVEST_ID|unlocalize }}"
+        data-farm-id="{{ FARM_ID|unlocalize }}"
+        data-response-id="{{ RESPONSE_ID|unlocalize }}"
+        data-charge-id="{{ CHARGE_ID|unlocalize }}"
         data-token="{{ YOUR_TOKEN }}">
     </div>
 
@@ -1056,7 +1058,11 @@
         <header class="farmbox-header">
             <div class="farmbox-header-main">
                 <div class="farmbox-header-eyebrow">
+                    {% if internal_application %}
+                    <img src="{% static 'images/farm_applicacoes.svg' %}" alt="FarmApplicacoes" style="height:30px;max-width:180px;">
+                    {% else %}
                     <span>Farmbox</span>
+                    {% endif %}
                     <span>Aplicação</span>
                 </div>
 
@@ -1099,9 +1105,9 @@
 
             <div class="plantios-list">
                 {% for p in plantios %}
-                <div class="plantio-wrapper" data-plantation-id="{{ p.id_farmbox }}">
+                <div class="plantio-wrapper" data-plantation-id="{% if internal_application %}{{ p.pk|unlocalize }}{% else %}{{ p.id_farmbox|unlocalize }}{% endif %}">
                     <div class="plantio-card">
-                        <input type="hidden" name="plantation_id" value="{{ p.id_farmbox|stringformat:'d' }}">
+                        <input type="hidden" name="plantation_id" value="{% if internal_application %}{{ p.pk|stringformat:'d' }}{% else %}{{ p.id_farmbox|stringformat:'d' }}{% endif %}">
 
                         <div class="plantio-content">
                             <div class="plantio-icon">
@@ -1144,7 +1150,7 @@
                                     class="form-control form-control-sm area-input"
                                     name="sought_area"
                                     value="{% with p.area_colheita|stringformat:'f' as area_float %}{{ area_float|slice:':-4' }}{% endwith %}"
-                                    data-plantation-id="{{ p.id_farmbox }}">
+                                    data-plantation-id="{% if internal_application %}{{ p.pk|unlocalize }}{% else %}{{ p.id_farmbox|unlocalize }}{% endif %}">
                             </div>
 
                             <button type="button"
@@ -1305,7 +1311,7 @@
                     class="btn btn-success"
                     id="btn-submit"
                     onclick="enviarAplicacao()">
-                    ✅ Confirmar Aplicação
+                    ✅ Confirmar Aplicação no {{ provider_label }}
                 </button>
             </div>
         </section>
@@ -1314,5 +1320,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'admin/js/abrir_aplicacao_farmbox.js' %}?v=20261201-focus-scroll"></script>
+<script src="{% static 'admin/js/abrir_aplicacao_farmbox.js' %}?v=20261207-provider"></script>
 {% endblock %}

@@ -2,6 +2,8 @@ let preenchendoProgramaAutomaticamente = false;
 
 document.addEventListener('DOMContentLoaded', function () {
     const appData = document.getElementById("app-data");
+    const internalApplication = appData.dataset.provider === "farmapplicacoes";
+    const providerLabel = appData.dataset.providerLabel || "Farmbox";
 
     const colorDict = [
         { tipo: "Acaricida", color: "rgba(221,129,83)" },
@@ -411,12 +413,12 @@ document.addEventListener('DOMContentLoaded', function () {
             const label = `${manager.name}`;
 
             const optResp = document.createElement('option');
-            optResp.value = String(manager.id_responsavel_farmbox);
+            optResp.value = String(internalApplication ? manager.id : manager.id_responsavel_farmbox);
             optResp.textContent = label;
             selResponsible.appendChild(optResp);
 
             const optCharge = document.createElement('option');
-            optCharge.value = String(manager.id_responsavel_farmbox);
+            optCharge.value = String(internalApplication ? manager.id : manager.id_responsavel_farmbox);
             optCharge.textContent = label;
             selCharge.appendChild(optCharge);
         });
@@ -681,7 +683,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const sought_area = parseFloat(input.value);
             if (!isNaN(sought_area)) {
                 plantations.push({
-                    plantation_id: plantation_id,
+                    [internalApplication ? "plantio_id" : "plantation_id"]: plantation_id,
                     sought_area: sought_area
                 });
             }
@@ -697,7 +699,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 const parsedDose = parseFloat(String(dose).replace(',', '.'));
 
                 inputs.push({
-                    input_id: parseInt(defensivoId.replace(/\./g, ''), 10),
+                    [internalApplication ? "defensivo_id" : "input_id"]: parseInt(defensivoId.replace(/\./g, ''), 10),
                     dosage_value: parsedDose,
                     dosage_unity: unidade || null,
                 });
@@ -724,13 +726,24 @@ document.addEventListener('DOMContentLoaded', function () {
             Swal.fire({
                 icon: "warning",
                 title: "Responsável ou encarregado não informado",
-                text: "Selecione um responsável e um encarregado válidos antes de abrir a aplicação no Farmbox.",
+                text: `Selecione um responsável e um encarregado válidos antes de abrir a aplicação no ${providerLabel}.`,
                 confirmButtonText: "Entendi",
             });
 
+            btn.disabled = false;
+            btn.innerHTML = originalText;
             return;
         }
 
+        if (!plantations.length || !inputs.length ||
+            plantations.length !== areaInputs.length ||
+            plantations.some(p => !Number.isFinite(p.sought_area) || p.sought_area <= 0) ||
+            inputs.some(p => !Number.isFinite(p.dosage_value) || p.dosage_value <= 0 || !p.dosage_unity)) {
+            Swal.fire({icon: "warning", title: "Confira os dados", text: "Selecione plantios e defensivos com áreas e doses positivas."});
+            btn.disabled = false;
+            btn.innerHTML = originalText;
+            return;
+        }
 
         const payload = {
             date: new Date().toISOString().slice(0, 10),
@@ -746,7 +759,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         console.log('payload: ', payload)
 
-        fetch("/diamante/plantio/open_app_farmbox/", {
+        fetch(internalApplication ? "/diamante/plantio/open_app_farm_applicacoes/" : "/diamante/plantio/open_app_farmbox/", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -758,7 +771,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 const data = await response.json();
                 if (!response.ok) {
                     console.log('data error: ', data)
-                    throw new Error(data?.msg || "Erro desconhecido ao enviar aplicação.");
+                    throw new Error(Array.isArray(data?.result) ? data.result.join(" ") : (data?.message || data?.msg || "Erro desconhecido ao enviar aplicação."));
                 }
 
                 let code = "";
@@ -773,9 +786,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 Swal.fire({
                     icon: "success",
                     title: "Aplicação criada!",
-                    html: data.msg
-                        ? `${data.msg}<br><b>${code}</b>`
-                        : `<b>${code}</b>`,
+                    text: [data.msg, code].filter(Boolean).join(" — "),
                     confirmButtonText: "OK"
                 }).then(() => {
                     window.location.href = document.referrer;
