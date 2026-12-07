@@ -981,7 +981,9 @@ class ProjetoAdmin(admin.ModelAdmin):
         "quantidade_area_produtiva",
         "quantidade_area_total",
         "get_map_centro_id",
-        "storage_id_farmbox"
+        "storage_id_farmbox",
+        "farmbox_enabled",
+        "farm_applicacoes_enabled",
     )
 
     search_fields = ["fazenda__nome"]
@@ -5580,9 +5582,10 @@ class RegistroVisitasAdmin(admin.ModelAdmin):
 @admin.register(AppFarmboxIntegration)
 class AppFarmBoxIntegrationAdmin(admin.ModelAdmin):
     
-    list_display = ("get_data", "app_nuumero", "app_fazenda")
+    list_display = ("get_data", "app_nuumero", "app_fazenda", "provider")
     search_fields=("app_nuumero","criados",'app_fazenda')
     list_filter = (
+        "provider",
         ("criados", DateFieldListFilter),  # Filters by the 'criados' date field
     )
 

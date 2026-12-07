@@ -183,6 +183,8 @@ class Fazenda(Base):
 
 
 class Projeto(Base):
+    farmbox_enabled = models.BooleanField("Aplicações gerenciadas pelo Farmbox", default=True)
+    farm_applicacoes_enabled = models.BooleanField("Aplicações gerenciadas pelo FarmApplicacoes", default=False)
     nome = models.CharField("Nome", max_length=100, help_text="Projeto", unique=True)
     id_d = models.IntegerField("ID_D", unique=True)
     id_farmbox = models.IntegerField("ID FarmBox", unique=True, blank=True, null=True)
@@ -1672,6 +1674,7 @@ class RegistroVisitas(Base):
 
 
 class AppFarmboxIntegration(Base):
+    provider = models.CharField("Sistema de aplicações", max_length=20, choices=[("farmbox", "Farmbox"), ("farmapplicacoes", "FarmApplicacoes")], default="farmbox", db_index=True)
     app_nuumero = models.CharField('AP Número', max_length=200, null=True, blank=True)
     app_fazenda = models.CharField('Fazenda AP', max_length=200, null=True, blank=True)
     app         = models.JSONField(null=True, blank=True)
