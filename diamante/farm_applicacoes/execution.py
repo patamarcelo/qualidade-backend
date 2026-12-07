@@ -34,7 +34,28 @@ def area(value):
     return n
 
 
+def input_snapshot(item, applied_area):
+    dose = decimal(item["sought_dosage_value"])
+    return {"row_id": item["id"], "input": deepcopy(item["input"]),
+            "dose": float(dose), "unit": item["sought_dosage_unit"],
+            "quantity": float(dose * applied_area)}
+
+
+def freeze_input_history(doc):
+    """Backfill older internal progressions with their previously effective recipe."""
+    for p in doc.get("progresses", []):
+        if p.get("source") != "farmapplicacoes" or not p.get("id"):
+            fail("Histórico de progressões incompatível com este módulo.")
+        if "farm_inputs" not in p:
+            p["farm_inputs"] = [
+                input_snapshot(item, area(p["applied_area"]))
+                for item in doc.get("inputs", [])
+                if p["id"] not in item.get("farm_excluded_progress_ids", [])
+            ]
+
+
 def recompute(doc, now):
+    freeze_input_history(doc)
     rows = {r["id"]: r for r in doc["plantations"]}
     totals = {k: Decimal(0) for k in rows}
     progresses = doc.get("progresses", [])
@@ -52,14 +73,22 @@ def recompute(doc, now):
         row["applied_area"] = float(totals[key])
         row["updated_at"] = now
     # Keep applied quantities as calculated execution, not warehouse consumption.
-    total = sum(totals.values(), Decimal(0))
-    for item in doc.get("inputs", []):
-        dose = decimal(item.get("sought_dosage_value", 0))
-        excluded = set(item.get("farm_excluded_progress_ids", []))
-        eligible = sum((area(p["applied_area"]) for p in progresses
-                        if p["id"] not in excluded), Decimal(0))
-        item["applied"] = float(eligible * dose)
-        item["applied_dosage_value"] = float(dose if eligible else 0)
+    remaining = sum((area(r["sought_area"]) - totals[r["id"]]
+                     for r in rows.values()), Decimal(0))
+    quantities, hectares = {}, {}
+    for p in progresses:
+        for item in p["farm_inputs"]:
+            identity = item["row_id"]
+            quantities[identity] = quantities.get(identity, Decimal(0)) + decimal(item["quantity"])
+            hectares[identity] = hectares.get(identity, Decimal(0)) + area(p["applied_area"])
+    for item in doc.get("inputs", []) + doc.get("farm_removed_inputs", []):
+        identity = item["id"]
+        applied = quantities.get(identity, Decimal(0))
+        executed = hectares.get(identity, Decimal(0))
+        item["applied"] = float(applied)
+        item["applied_dosage_value"] = float(applied / executed) if executed else 0
+        item["sought_quantity"] = float(applied + (Decimal(0) if item.get("farm_removed_at")
+            else remaining * decimal(item["sought_dosage_value"])))
         item["updated_at"] = now
     dates = sorted(p["date"] for p in progresses)
     doc["first_movimentation_date"] = dates[0] if dates else None
@@ -87,6 +116,7 @@ def change_document(original, data, uid, now):
         if status == "closed":
             fail("Reabra a aplicação antes de alterar progressões.")
         # Never recalculate an application with preexisting untracked execution.
+        freeze_input_history(doc)
         check = deepcopy(doc)
         recompute(check, now)
         if any(area(a.get("applied_area", 0)) != area(b["applied_area"]) for a,b in zip(doc["plantations"], check["plantations"])):
@@ -120,7 +150,8 @@ def change_document(original, data, uid, now):
             if not isinstance(note, str) or len(note) > 2000:
                 fail("Observações inválidas.")
             total = sum((area(i["applied_area"]) for i in validated), Decimal(0))
-            progress.append({"id": operation_id, "source": "farmapplicacoes", "date": day.isoformat(), "created_at": now, "created_by": uid, "observations": note, "plantations": validated, "applied_area": float(total)})
+            progress.append({"id": operation_id, "source": "farmapplicacoes", "date": day.isoformat(), "created_at": now, "created_by": uid, "observations": note, "plantations": validated, "applied_area": float(total),
+                             "farm_inputs": [input_snapshot(item, total) for item in doc["inputs"]]})
         else:
             target = next((p for p in progress if p.get("id") == data.get("progress_id")), None)
             if not target:
@@ -137,6 +168,7 @@ def change_document(original, data, uid, now):
             edit_plantations(doc, data, now, entry)
         else:
             edit_inputs(doc, data, now, entry)
+        recompute(doc, now)
     elif action == "close":
         if status == "closed":
             fail("Aplicação já encerrada.")

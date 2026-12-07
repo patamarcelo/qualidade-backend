@@ -3,7 +3,7 @@ from copy import deepcopy
 from decimal import Decimal
 from diamante.models import Plantio, Defensivo
 from .services import operational_id, plantation_snapshot, UNITS, FORMULATIONS, iso
-from .execution import area, decimal, fail
+from .execution import area, decimal, fail, freeze_input_history
 
 def context(doc):
     contexts = {(r["plantation"]["farm_name"], r["plantation"]["harvest_name"],
@@ -49,7 +49,7 @@ def catalog(doc, kind, search=""):
 def next_id(doc):
     # Never reuse IDs, including deleted rows recorded in the audit.
     ids = [doc["id"] * 1000 - 1000]
-    ids.extend(r["id"] for r in doc.get("plantations", []) + doc.get("inputs", []))
+    ids.extend(r["id"] for r in doc.get("plantations", []) + doc.get("inputs", []) + doc.get("farm_removed_inputs", []))
     ids.append(doc.get("farm_next_row_id", ids[0]))
     value = min(ids) - 1
     doc["farm_next_row_id"] = value
@@ -97,12 +97,16 @@ def edit_plantations(doc, data, now, entry):
         item["updated_at"] = now
 
 def edit_inputs(doc, data, now, entry):
-    # Append-only while execution exists: keep existing rows and doses intact.
     history = doc.get("progresses", [])
-    protected = bool(history or locked_ids(doc) or doc.get("input_movimentations") or any(
-        decimal(r.get("applied", 0)) or decimal(r.get("consumed", 0)) for r in doc["inputs"]))
-    if any(p.get("source") != "farmapplicacoes" or not p.get("id") for p in history):
-        fail("Histórico de progressões incompatível com este módulo.")
+    freeze_input_history(doc)
+    # No stock movement is generated here; refuse untracked execution instead of rewriting it.
+    tracked = {}
+    for p in history:
+        for r in p["plantations"]:
+            tracked[r["id"]] = tracked.get(r["id"], Decimal(0)) + area(r["applied_area"])
+    if any(area(r.get("applied_area", 0)) != tracked.get(r["id"], Decimal(0))
+           for r in doc["plantations"]):
+        fail("Áreas anteriores não correspondem ao histórico.")
     items = data.get("inputs")
     if not isinstance(items, list) or not items or len(items) >= 500:
         fail("Mantenha entre 1 e 499 insumos.")
@@ -119,8 +123,6 @@ def edit_inputs(doc, data, now, entry):
             if type(item["row_id"]) is not int or item["row_id"] not in existing:
                 fail("Insumo inválido.")
             row = deepcopy(existing[item["row_id"]])
-            if protected and dose != decimal(row["sought_dosage_value"]):
-                fail("Não altere a dosagem de insumos existentes após execução.")
         else:
             if type(item.get("defensivo_id")) is not int:
                 fail("Defensivo inválido.")
@@ -141,7 +143,11 @@ def edit_inputs(doc, data, now, entry):
         seen.add(identity)
         row.update(position=i, sought_dosage_value=float(dose), sought_quantity=float(dose*total), updated_at=now)
         result.append(row)
-    if protected and not set(existing) <= {r["id"] for r in result}:
-        fail("Não remova insumos existentes após execução.")
+    removed = set(existing) - {r["id"] for r in result}
+    archive = doc.setdefault("farm_removed_inputs", [])
+    for identity in removed:
+        row = deepcopy(existing[identity])
+        row["farm_removed_at"] = now
+        archive.append(row)
     entry["previous_inputs"] = deepcopy(doc["inputs"])
     doc["inputs"] = result
