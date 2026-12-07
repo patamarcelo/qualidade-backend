@@ -6327,11 +6327,33 @@ class PlantioViewSet(viewsets.ModelViewSet):
                     Q(pk=farm_filter, id_farmbox__isnull=True)
                 )
                 if farm_name:
-                    project_candidates = project_candidates.filter(nome__iexact=farm_name)
+                    # FarmBox uses "Fazenda", while Django uses "Projeto".
+                    # Compare normalized full names only within the ID candidates,
+                    # keeping ambiguous operational IDs safely rejected.
+                    import unicodedata
+
+                    def normalize_project_name(value):
+                        normalized = "".join(
+                            char for char in unicodedata.normalize("NFD", str(value or ""))
+                            if not unicodedata.combining(char)
+                        ).casefold()
+                        parts = normalized.split()
+                        if parts and parts[0] in ("projeto", "fazenda"):
+                            parts = parts[1:]
+                        return " ".join(parts)
+
+                    requested_name = normalize_project_name(farm_name)
+                    project_ids = [
+                        project_id
+                        for project_id, name in project_candidates.values_list("pk", "nome")
+                        if requested_name and normalize_project_name(name) == requested_name
+                    ]
                 else:
                     # Preserve legacy callers that only send a Farmbox identifier.
-                    project_candidates = project_candidates.filter(id_farmbox=farm_filter)
-                project_ids = list(project_candidates.values_list("pk", flat=True)[:2])
+                    project_ids = list(
+                        project_candidates.filter(id_farmbox=farm_filter)
+                        .values_list("pk", flat=True)[:2]
+                    )
                 if len(project_ids) != 1:
                     return Response({"message": "Projeto não encontrado ou identificador ambíguo."}, status=400)
                 base_qs = base_qs.filter(talhao__fazenda_id=project_ids[0])
