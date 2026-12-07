@@ -4439,6 +4439,20 @@ class PlantioViewSet(viewsets.ModelViewSet):
         except Exception as e:
             print('Problem saving new Application:', e)
 
+    @action(detail=False, methods=["POST", "PUT"])
+    def open_app_farm_applicacoes(self, request, pk=None):
+        from diamante.farm_applicacoes.services import open_internal_application
+        from rest_framework.exceptions import ValidationError
+
+        if not (request.user.is_superuser or request.user.has_perm("diamante.add_appfarmboxintegration") or request.user.has_perm("diamante.change_plantio")):
+            return Response({"message": "Sem permissão para abrir aplicações."}, status=403)
+        try:
+            document = open_internal_application(request.data.get("data"))
+        except ValidationError as exc:
+            return Response({"message": "Dados inválidos.", "result": exc.detail}, status=400)
+        return Response({"msg": "APP Aberta com sucesso!!", "status": 201,
+                         "result": json.dumps(document, ensure_ascii=False)}, status=201)
+
     # TODO
     @action(detail=False, methods=["GET", "POST", "PUT"])
     def open_app_farmbox(self, request, pk=None):
