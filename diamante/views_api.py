@@ -3716,6 +3716,10 @@ class PlantioViewSet(viewsets.ModelViewSet):
                             "ciclo__ciclo",
                             "talhao__fazenda__nome",
                             "talhao__fazenda__id_farmbox",
+                            "talhao__fazenda__farmbox_enabled",
+                            "talhao__fazenda__farm_applicacoes_enabled",
+                            "talhao__fazenda__fazenda__responsavel_farmbox_id",
+                            "talhao__fazenda__fazenda__encarregado_farmbox_id",
                             "talhao__fazenda__fazenda__responsavel_farmbox__id_responsavel_farmbox",
                             "talhao__fazenda__fazenda__encarregado_farmbox__id_responsavel_farmbox",
                             "talhao__fazenda__fazenda__nome",
@@ -3789,6 +3793,10 @@ class PlantioViewSet(viewsets.ModelViewSet):
                             "ciclo__ciclo",
                             "talhao__fazenda__nome",
                             "talhao__fazenda__id_farmbox",
+                            "talhao__fazenda__farmbox_enabled",
+                            "talhao__fazenda__farm_applicacoes_enabled",
+                            "talhao__fazenda__fazenda__responsavel_farmbox_id",
+                            "talhao__fazenda__fazenda__encarregado_farmbox_id",
                             "talhao__fazenda__fazenda__responsavel_farmbox__id_responsavel_farmbox",
                             "talhao__fazenda__fazenda__encarregado_farmbox__id_responsavel_farmbox",
                             "talhao__fazenda__fazenda__nome",
@@ -3851,6 +3859,10 @@ class PlantioViewSet(viewsets.ModelViewSet):
                                 "variedade": i["variedade__nome_fantasia"],
                                 "plantio_id": i["id"],
                                 "projeto_id_farmbox": i["talhao__fazenda__id_farmbox"],
+                                "farmbox_enabled": i["talhao__fazenda__farmbox_enabled"],
+                                "farm_applicacoes_enabled": i["talhao__fazenda__farm_applicacoes_enabled"],
+                                "responsavel_id": i["talhao__fazenda__fazenda__responsavel_farmbox_id"],
+                                "encarregado_id": i["talhao__fazenda__fazenda__encarregado_farmbox_id"],
                                 "responsavel_id_farmbox": i[
                                     "talhao__fazenda__fazenda__responsavel_farmbox__id_responsavel_farmbox"
                                 ],
@@ -7892,14 +7904,15 @@ class DefensivoViewSet(viewsets.ModelViewSet):
         try:
             qs = (
                 Defensivo.objects
-                .filter(id_farmbox__isnull=False)
+                .filter(ativo=True)
+                .filter(**({} if request.query_params.get("include_internal") == "true" else {"id_farmbox__isnull": False}))
                 .exclude(tipo="operacao")    
                 .annotate(
                     name        = F("produto"),          # produto ➜ name
                     dosage_unity= F("unidade_medida"),   # unidade_medida ➜ dosage_unity
                     input_id    = F("id_farmbox"),       # id_farmbox ➜ input_id
                 )
-                .values("name", "dosage_unity", "input_id")  # só os aliases
+                .values("name", "dosage_unity", "input_id", "id")  # só os aliases
             )
             response = {
                     "msg": f"Consulta realizada com sucesso!!",
