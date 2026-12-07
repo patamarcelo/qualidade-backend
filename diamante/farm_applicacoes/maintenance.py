@@ -134,7 +134,7 @@ def edit_inputs(doc, data, now, entry):
                 "applied_dosage_value": 0, "applied_dosage_unit": unit, "sought_dosage_unit": unit,
                 "sought_quantity_unit": UNITS[unit], "cost_on_harvest": 0,
                 "input": {"id": operational_id(p), "name": p.produto, "formulation": FORMULATIONS.get(p.formulacao),
-                    "input_type_name": p.get_tipo_display(), "input_type_id": None, "updated_at": iso(p.modificado), "dosage_unit": unit},
+                    "input_type_name": p.get_tipo_display(), "input_type_id": None, "manufacturer": None, "register": None, "updated_at": iso(p.modificado), "dosage_unit": unit},
                 "plantations_costs": [{"plantation_id": r["plantation"]["id"], "cost": 0} for r in doc["plantations"]]}
             row["farm_excluded_progress_ids"] = [p["id"] for p in history]
         identity = row["input"]["id"]

@@ -201,6 +201,10 @@ def application_action(request, project_id, application_id):
         raise ValidationError("Operação inválida.")
     if claims.get(permission) is not True:
         raise PermissionDenied("Você não possui permissão para esta operação.")
+    data = dict(data)
+    data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
+                           "email": actor.email or None, "username": None, "crea": None,
+                           "farm_uid": actor.uid}
     return Response(mutate_application(project.nome, app_id, data, actor.uid))
 
 

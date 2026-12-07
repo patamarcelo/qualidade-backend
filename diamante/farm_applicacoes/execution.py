@@ -1,6 +1,6 @@
 """Mongo-only execution for internal applications. Single-document CAS, no stock movement."""
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 from django.utils import timezone
@@ -54,6 +54,15 @@ def freeze_input_history(doc):
             ]
 
 
+def progress_id(doc):
+    # Negative integer namespace, unique per AP; never reuse deleted IDs.
+    seq = doc.get("farm_progress_sequence", 0) + 1
+    if seq >= 1000000:
+        fail("Limite de progressões atingido.")
+    doc["farm_progress_sequence"] = seq
+    return doc["id"] * 1000000 - seq
+
+
 def recompute(doc, now):
     freeze_input_history(doc)
     rows = {r["id"]: r for r in doc["plantations"]}
@@ -85,21 +94,31 @@ def recompute(doc, now):
         identity = item["id"]
         applied = quantities.get(identity, Decimal(0))
         executed = hectares.get(identity, Decimal(0))
-        item["applied"] = float(applied)
-        item["applied_dosage_value"] = float(applied / executed) if executed else 0
-        item["sought_quantity"] = float(applied + (Decimal(0) if item.get("farm_removed_at")
-            else remaining * decimal(item["sought_dosage_value"])))
+        if doc.get("farm_schema_version") == 2:
+            item["farm_estimated_applied"] = float(applied)
+            item["farm_estimated_dosage"] = float(applied / executed) if executed else 0
+            item["farm_forecast_quantity"] = float(applied + (Decimal(0) if item.get("farm_removed_at")
+                else remaining * decimal(item["sought_dosage_value"])))
+            if not item.get("farm_removed_at"):
+                item["sought_quantity"] = float(sum((area(r["sought_area"]) for r in rows.values()), Decimal(0))
+                    * decimal(item["sought_dosage_value"]))
+        else:
+            item["applied"] = float(applied)
+            item["applied_dosage_value"] = float(applied / executed) if executed else 0
+            item["sought_quantity"] = float(applied + (Decimal(0) if item.get("farm_removed_at")
+                else remaining * decimal(item["sought_dosage_value"])))
         item["updated_at"] = now
-    dates = sorted(p["date"] for p in progresses)
-    doc["first_movimentation_date"] = dates[0] if dates else None
-    doc["last_movimentation_date"] = dates[-1] if dates else None
+    if doc.get("farm_schema_version") != 2:
+        dates = sorted(p["date"] for p in progresses)
+        doc["first_movimentation_date"] = dates[0] if dates else None
+        doc["last_movimentation_date"] = dates[-1] if dates else None
 
 
 def change_document(original, data, uid, now):
     doc = deepcopy(original)
     action = data["action"]
     status = doc.get("status")
-    if status not in ("sought", "active", "closed"):
+    if status not in ("sought", "active", "closed", "finalized"):
         fail("Status da aplicação incompatível com esta operação.")
     try:
         operation_id = str(UUID(str(data.get("operation_id"))))
@@ -113,7 +132,7 @@ def change_document(original, data, uid, now):
     progress = doc.setdefault("progresses", [])
     entry = {"operation_id": operation_id, "action": action, "uid": uid, "at": now}
     if action in ("progress", "delete_progress"):
-        if status == "closed":
+        if status in ("closed", "finalized"):
             fail("Reabra a aplicação antes de alterar progressões.")
         # Never recalculate an application with preexisting untracked execution.
         freeze_input_history(doc)
@@ -145,13 +164,27 @@ def change_document(original, data, uid, now):
                 r = rows[key]
                 if n <= 0 or n > area(r["sought_area"]) - area(r.get("applied_area", 0)):
                     fail("Área da progressão deve ser positiva e não exceder o saldo.")
-                validated.append({"id": key, "plantation_id": r["plantation"]["id"], "name": r["plantation"]["name"], "applied_area": float(n)})
+                validated.append({"id": key, "plantation_id": r["plantation"]["id"], "name": r["plantation"]["name"], "applied_area": float(n), "area": float(n)})
             note = data.get("observations", "")
             if not isinstance(note, str) or len(note) > 2000:
                 fail("Observações inválidas.")
             total = sum((area(i["applied_area"]) for i in validated), Decimal(0))
-            progress.append({"id": operation_id, "source": "farmapplicacoes", "date": day.isoformat(), "created_at": now, "created_by": uid, "observations": note, "plantations": validated, "applied_area": float(total),
-                             "farm_inputs": [input_snapshot(item, total) for item in doc["inputs"]]})
+            record = {"id": operation_id, "source": "farmapplicacoes", "date": day.isoformat(),
+                      "created_at": now, "created_by": uid, "observations": note,
+                      "plantations": validated, "applied_area": float(total),
+                      "farm_inputs": [input_snapshot(item, total) for item in doc["inputs"]]}
+            if doc.get("farm_schema_version") == 2:
+                # Only the execution day is collected; midnight is a date-only convention.
+                local = datetime.fromisoformat(now)
+                executed_at = local.replace(year=day.year, month=day.month, day=day.day,
+                                            hour=0, minute=0, second=0, microsecond=0)
+                record.update(id=progress_id(doc), farm_operation_id=operation_id,
+                              date=executed_at.isoformat(timespec="milliseconds"),
+                              area=float(total), comment=note or None, updated_at=now,
+                              equipment=None, final_hour_meter=None, initial_hour_meter=None,
+                              humidity=None, pressure=None, solution=None, temperature=None,
+                              velocity=None, wind_direction=None, wind_speed=None)
+            progress.append(record)
         else:
             target = next((p for p in progress if p.get("id") == data.get("progress_id")), None)
             if not target:
@@ -161,7 +194,7 @@ def change_document(original, data, uid, now):
         recompute(doc, now)
         doc["status"] = "sought"
     elif action in ("edit_plantations", "edit_inputs"):
-        if status == "closed":
+        if status in ("closed", "finalized"):
             fail("Reabra a aplicação antes de editar.")
         from .maintenance import edit_plantations, edit_inputs
         if action == "edit_plantations":
@@ -170,19 +203,26 @@ def change_document(original, data, uid, now):
             edit_inputs(doc, data, now, entry)
         recompute(doc, now)
     elif action == "close":
-        if status == "closed":
+        if status in ("closed", "finalized"):
             fail("Aplicação já encerrada.")
         remaining = sum((area(r["sought_area"]) - area(r.get("applied_area", 0)) for r in doc["plantations"]), Decimal(0))
         if remaining > 0 and data.get("confirm_remaining") is not True:
             fail("Confirme o encerramento com área pendente.")
-        doc["status"] = "closed"
-        doc["closed_date"] = timezone.localdate().isoformat()
+        if doc.get("farm_schema_version") == 2:
+            doc["status"] = "finalized"
+            doc["closed_date"] = now
+            doc["finisher"] = deepcopy(data.get("_farm_actor"))
+        else:
+            doc["status"] = "closed"
+            doc["closed_date"] = timezone.localdate().isoformat()
         entry["remaining_area"] = float(remaining)
     elif action == "reopen":
-        if status != "closed":
+        if status not in ("closed", "finalized"):
             fail("Aplicação não está encerrada.")
         doc["status"] = "sought"
         doc["closed_date"] = None
+        if doc.get("farm_schema_version") == 2:
+            doc["finisher"] = None
     else:
         fail("Operação inválida.")
     entry["previous_status"] = status

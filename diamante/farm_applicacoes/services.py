@@ -11,7 +11,7 @@ from opscheckin.models import Manager
 from qualidade_project.mongo_api import conect_mongo_db
 
 UNITS = {"l_ha": "l", "kg_ha": "kg", "un_ha": "un"}
-FORMULATIONS = {"liquido": "liquid", "solido": "solid", "unidade": "unit"}
+FORMULATIONS = {"liquido": "liquid", "solido": "solid", "unidade": "unity"}
 
 
 def operational_id(obj, field="id_farmbox"):
@@ -60,6 +60,7 @@ def plantation_snapshot(p):
         "emergence_date": iso(p.data_emergencia), "activation_date": iso(p.data_plantio),
         "area": float(p.area_colheita), "name": plot.id_talhao,
         "farm_name": farm_name,
+        "closed_date": None,
         "variety_name": variety.variedade if variety else None,
         "planned_variety_name": variety.variedade if variety else None,
         "culture_name": culture.cultura if culture else None,
@@ -70,12 +71,12 @@ def plantation_snapshot(p):
         "harvest_prediction_date": iso(p.data_prevista_colheita_real or p.data_prevista_colheita),
         "observations": p.observacao, "irrigated": None,
         "updated_at": iso(p.modificado), "productivity": None,
-        "farm": {"id": farm_id, "name": farm_name, "cnpj_cpf": "", "ie": "", "city": None},
+        "farm": {"id": farm_id, "name": farm_name, "cnpj_cpf": "", "ie": "", "city": None, "storage_id": getattr(project, "storage_id_farmbox", None)},
         "plot": {"id": plot.pk, "name": plot.id_talhao, "farm_id": farm_id,
                  "area": float(plot.area_total), "updated_at": iso(plot.modificado),
                  "disabled_at": None, "geo_points": plot.map_geo_points or []},
         "harvest": {"id": operational_id(p.safra), "name": p.safra.safra,
-                    "start_date": None, "end_date": None},
+                    "start_date": None, "end_date": None, "rain_start_date": None, "rain_end_date": None},
         "geo_points": p.map_geo_points or plot.map_geo_points or [],
     }
 
@@ -99,14 +100,16 @@ def build_document(data, application_id, code, plantations, products, responsibl
             "input": {"id": operational_id(product), "name": product.produto,
                       "formulation": FORMULATIONS.get(product.formulacao),
                       "input_type_name": product.get_tipo_display(),
-                      "input_type_id": None, "updated_at": iso(product.modificado),
+                      "input_type_id": None, "manufacturer": None, "register": None, "updated_at": iso(product.modificado),
                       "dosage_unit": unit},
             "plantations_costs": [{"plantation_id": row["plantation"]["id"], "cost": 0}
                                   for row in rows],
         })
     return {"id": application_id, "code": code, "farmApplicacoes": True,
             "date": data["date"], "end_date": data["end_date"], "status": "sought",
-            "closed_date": None, "updated_at": now, "observations": data.get("observations") or "",
+            "closed_date": None, "created_at": now, "updated_at": now,
+            "activity_type": None, "finisher": None, "mixer": None, "operator": None,
+            "operation_type": "pulverization", "farm_schema_version": 2, "observations": data.get("observations") or "",
             "reopened_reference_id": None, "retroactive": False,
             "charge": charge, "responsible": responsible,
             "first_movimentation_date": None, "last_movimentation_date": None,
