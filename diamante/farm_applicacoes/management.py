@@ -54,6 +54,7 @@ def projects(request):
     claims, allowed = access(request, actor)
     permissions = {key: claims.get(key) is True for key in CLAIMS}
     permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
+    permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
                      "projects": [{"id": p.pk, "name": p.nome, "farm": str(p.fazenda)} for p in allowed]})
 
