@@ -6,12 +6,13 @@ from rest_framework.exceptions import ValidationError, PermissionDenied, NotFoun
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from diamante.models import FarmWarehouse, Defensivo, FarmStockBalance, FarmStockMovement
+from diamante.models import FarmWarehouse, Defensivo, FarmStockBalance, FarmStockMovement, FarmStockPending
 from .services import UNITS
 from .management import authenticated_user, access
 from qualidade_project.mongo_api import conect_mongo_db
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
+from .stock_bridge import pending_guard, finish
 
 INCOMING = {"opening", "entry", "adjustment_in"}
 OUTGOING = {"exit", "adjustment_out"}
@@ -32,7 +33,8 @@ def movement_data(m):
             "category": m.product.get_tipo_display(), "unit": m.unit, "kind": m.kind,
             "quantity": str(m.quantity), "balance_after": str(m.balance_after),
             "note": m.note, "actor_uid": m.actor_uid, "created_at": m.created_at.isoformat(),
-            "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True}
+            "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True,
+            "application": m.application_code or None, "ap_movement_id": m.ap_movement_id}
 
 
 @transaction.atomic
@@ -41,6 +43,7 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
     warehouse = FarmWarehouse.objects.select_for_update().filter(pk=warehouse_id, projeto_id=project_id, active=True).first()
     if warehouse is None:
         raise NotFound("Almoxarifado ativo não encontrado.")
+    pending_guard(warehouse)
     kind = data.get("kind")
     if kind not in INCOMING | OUTGOING:
         raise ValidationError("Tipo de movimentação inválido.")
@@ -101,6 +104,7 @@ def application_history(warehouse):
              "input_movimentations.storage_id": storage}
     collection = conect_mongo_db()[0]
     result = []
+    posted = set(FarmStockMovement.objects.filter(warehouse=warehouse, kind__in=("ap_exit", "ap_return")).values_list("ap_movement_id", flat=True))
     try:
         docs = collection.find(query, {"_id": 0, "id": 1, "code": 1, "inputs.input": 1,
                                        "farm_removed_inputs.input": 1, "input_movimentations": 1})
@@ -109,6 +113,8 @@ def application_history(warehouse):
                         doc.get("inputs", []) + doc.get("farm_removed_inputs", []) if row.get("input")}
             for m in doc.get("input_movimentations", []):
                 if m.get("storage_id") != storage or m.get("kind") not in ("removed", "returned"):
+                    continue
+                if m["id"] in posted:
                     continue
                 p = products.get(m.get("input_id"), {})
                 result.append({"id": "ap:" + str(doc["id"]) + ":" + str(m["id"]),
@@ -159,7 +165,10 @@ def stock(request, project_id, warehouse_id):
             logging.getLogger(__name__).exception("Unable to load application movement history")
             history_error = True
     history.sort(key=history_sort_key, reverse=True)
-    return Response({"warehouse": {"id": warehouse.pk, "name": warehouse.name, "active": warehouse.active},
+    pending = FarmStockPending.objects.filter(warehouse=warehouse, state="pending").first()
+    return Response({"warehouse": {"id": warehouse.pk, "name": warehouse.name, "active": warehouse.active,
+        "stock_enabled_at": warehouse.stock_enabled_at.isoformat() if warehouse.stock_enabled_at else None},
+        "pending": {"operation_id": str(pending.operation_id), "application": pending.application_code} if pending else None,
         "balances": [{"product_id": b.product_id, "product": b.product.produto,
             "category": b.product.get_tipo_display(), "unit": b.unit, "quantity": str(b.quantity)} for b in balances],
         "movements": history[:200], "movement_limit": 200, "application_history_error": history_error})
@@ -173,3 +182,41 @@ def catalog(request, project_id, warehouse_id):
     products = Defensivo.objects.filter(ativo=True, unidade_medida__in=UNITS).order_by("produto")
     return Response({"products": [{"id": p.pk, "name": p.produto,
         "category": p.get_tipo_display(), "unit": UNITS[p.unidade_medida]} for p in products]})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def activate(request, project_id, warehouse_id):
+    actor, warehouse = scope(request, project_id, warehouse_id)
+    if request.data.get("confirm_inventory") is not True:
+        raise ValidationError("Confirme que os saldos cadastrados correspondem ao estoque físico atual.")
+    with transaction.atomic():
+        warehouse = FarmWarehouse.objects.select_for_update().get(pk=warehouse.pk)
+        pending_guard(warehouse)
+        if not warehouse.active:
+            raise ValidationError("Almoxarifado inativo.")
+        if not warehouse.stock_enabled_at:
+            if not FarmStockBalance.objects.filter(warehouse=warehouse).exists():
+                raise ValidationError("Cadastre o inventário inicial antes de ativar.")
+            warehouse.stock_enabled_at = timezone.now()
+            warehouse.save(update_fields=["stock_enabled_at"])
+    return Response({"stock_enabled_at": warehouse.stock_enabled_at.isoformat()})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def recover(request, project_id, warehouse_id):
+    actor, warehouse = scope(request, project_id, warehouse_id)
+    pending = FarmStockPending.objects.filter(warehouse=warehouse, state="pending").first()
+    if not pending:
+        return Response({"ok": True, "pending": False})
+    query = {"id": pending.application_id, "farmApplicacoes": True,
+             "plantations.0.plantation.farm_name": warehouse.projeto.nome,
+             "plantations": {"$not": {"$elemMatch": {"plantation.farm_name": {"$ne": warehouse.projeto.nome}}}}}
+    collection = conect_mongo_db()[0]
+    try:
+        return Response(finish(collection, query, warehouse.pk, pending.operation_id))
+    finally:
+        collection.database.client.close()
