@@ -43,6 +43,12 @@ def manager_snapshot(pk):
             "name": manager.name, "username": "", "email": "", "crea": ""}
 
 
+def default_storage_id(project_id):
+    from diamante.models import FarmWarehouse
+    pk = FarmWarehouse.objects.filter(projeto_id=project_id, active=True, is_default=True).values_list('pk', flat=True).first()
+    return -pk if pk is not None else None
+
+
 def plantation_snapshot(p):
     project, plot = p.talhao.fazenda, p.talhao
     variety = p.variedade
@@ -71,7 +77,7 @@ def plantation_snapshot(p):
         "harvest_prediction_date": iso(p.data_prevista_colheita_real or p.data_prevista_colheita),
         "observations": p.observacao, "irrigated": None,
         "updated_at": iso(p.modificado), "productivity": None,
-        "farm": {"id": farm_id, "name": farm_name, "cnpj_cpf": "", "ie": "", "city": None, "storage_id": getattr(project, "storage_id_farmbox", None)},
+        "farm": {"id": farm_id, "name": farm_name, "cnpj_cpf": "", "ie": "", "city": None, "storage_id": default_storage_id(project.pk)},
         "plot": {"id": plot.pk, "name": plot.id_talhao, "farm_id": farm_id,
                  "area": float(plot.area_total), "updated_at": iso(plot.modificado),
                  "disabled_at": None, "geo_points": plot.map_geo_points or []},
@@ -93,6 +99,8 @@ def build_document(data, application_id, code, plantations, products, responsibl
         inputs.append({
             "id": application_id * 1000 - 500 - i,
             "applied": 0, "consumed": 0, "updated_at": now, "position": i,
+            "farm_estimated_applied": 0, "farm_estimated_dosage": 0,
+            "farm_forecast_quantity": float(dose * total), "farm_net_withdrawn": 0, "farm_preview_dosage": None,
             "applied_unit": UNITS[unit], "applied_dosage_value": 0,
             "applied_dosage_unit": unit, "sought_dosage_value": float(dose),
             "sought_dosage_unit": unit, "sought_quantity": float(dose * total),
@@ -114,7 +122,8 @@ def build_document(data, application_id, code, plantations, products, responsibl
             "charge": charge, "responsible": responsible,
             "first_movimentation_date": None, "last_movimentation_date": None,
             "equipments": [], "plantations": rows, "inputs": inputs,
-            "progresses": [], "input_movimentations": []}
+            "progresses": [], "input_movimentations": [], "farm_movement_sequence": 0,
+            "farm_progress_sequence": 0, "farm_inputs_reconciled_at": None}
 
 
 def open_internal_application(data):
@@ -168,6 +177,8 @@ def open_internal_application(data):
         if item.get("dosage_unity") != product.unidade_medida:
             raise ValidationError(f"Unidade de dosagem inválida para {product.produto}.")
         products.append((product, positive_decimal(item.get("dosage_value"), "Dosagem")))
+    if len({operational_id(p) for p, _ in products}) != len(products):
+        raise ValidationError("Produtos repetidos na aplicação.")
     try:
         responsible = manager_snapshot(int(data["responsible_id"]))
         charge = manager_snapshot(int(data["charge_id"]))
