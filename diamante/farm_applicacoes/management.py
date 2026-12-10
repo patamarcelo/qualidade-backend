@@ -207,7 +207,7 @@ def application_action(request, project_id, application_id):
     permission = {"progress": CLAIMS[1], "delete_progress": CLAIMS[2],
                   "close": CLAIMS[3], "reopen": CLAIMS[3], "delete_application": CLAIMS[4],
                   "edit_plantations": CLAIMS[2], "edit_inputs": CLAIMS[2],
-                  "register_movement": "canMoveFarmInputs", "reconcile_inputs": CLAIMS[3], "reopen_inputs": CLAIMS[3]}.get(data.get("action"))
+                  "register_movement": "canMoveFarmInputs", "delete_movement": "canMoveFarmInputs", "edit_observations": CLAIMS[2], "reconcile_inputs": CLAIMS[3], "reopen_inputs": CLAIMS[3]}.get(data.get("action"))
     if not permission:
         raise ValidationError("Operação inválida.")
     if data.get("action") == "delete_application":
