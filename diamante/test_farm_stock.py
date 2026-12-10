@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from django.test import TransactionTestCase
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
 
 from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmStockBalance, FarmStockMovement, FarmStockPending
 from diamante.farm_applicacoes.stock import post_manual
@@ -88,12 +87,21 @@ class FarmStockBridgeTests(TransactionTestCase):
         self.assertEqual(FarmStockMovement.objects.filter(kind="ap_exit").count(), 1)
         self.assertTrue(FarmStockPending.objects.filter(state="applied").exists())
 
-    def test_insufficient_stock_no_mongo_write(self):
-        with self.assertRaises(ValidationError):
-            self.mutate(self.payload(amount=101))
-        self.assertEqual(self.balance(), Decimal("100"))
-        self.assertFalse(self.mongo.doc["input_movimentations"])
-        self.assertFalse(FarmStockPending.objects.exists())
+    def test_negative_stock_and_late_receipt(self):
+        data = self.payload(amount=110)
+        self.mutate(data)
+        self.mutate(data)
+        self.assertEqual(self.balance(), Decimal("-10"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_exit").count(), 1)
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "entry", "product_id": self.product.pk,
+            "quantity": "50", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("40"))
+
+    def test_first_withdrawal_without_balance(self):
+        FarmStockBalance.objects.filter(warehouse=self.warehouse, product=self.product).delete()
+        self.mutate(self.payload(amount=10))
+        self.assertEqual(self.balance(), Decimal("-10"))
+        self.assertEqual(FarmStockMovement.objects.get(kind="ap_exit").balance_after, Decimal("-10"))
 
     def test_reverse_withdrawal_restores_stock(self):
         self.mutate(self.payload())
