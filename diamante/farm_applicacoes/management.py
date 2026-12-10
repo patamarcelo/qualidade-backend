@@ -54,6 +54,7 @@ def projects(request):
     claims, allowed = access(request, actor)
     permissions = {key: claims.get(key) is True for key in CLAIMS}
     permissions["canMoveFarmInputs"] = claims.get("canMoveFarmInputs") is True
+    permissions["canManageFarmStock"] = claims.get("canManageFarmStock") is True
     permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
     permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
@@ -80,7 +81,7 @@ def applications(request, project_id):
     return Response({"applications": rows, "limit": 200})
 
 
-MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly", "canMoveFarmInputs")
+MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly", "canMoveFarmInputs", "canManageFarmStock")
 
 
 @api_view(["GET", "PATCH"])
