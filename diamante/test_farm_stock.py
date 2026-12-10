@@ -140,3 +140,38 @@ class FarmStockBridgeTests(TransactionTestCase):
         post_manual(self.warehouse.pk, self.project.pk, {"kind": "exit", "product_id": self.product.pk,
             "quantity": "120", "operation_id": str(uuid4())}, "tester")
         self.assertEqual(self.balance(), Decimal("-20"))
+
+
+    def test_duplicate_farmbox_id_different_units(self):
+        duplicate = Defensivo.objects.create(
+            produto="Test solid product", unidade_medida="kg_ha",
+            formulacao="liquido", tipo="herbicida",
+            id_farmbox=self.product.id_farmbox, ativo=False,
+        )
+        self.mutate(self.payload(amount=30))
+        self.assertEqual(self.balance(), Decimal("70"))
+        self.assertEqual(FarmStockMovement.objects.get(kind="ap_exit").product_id, self.product.pk)
+        self.assertFalse(FarmStockBalance.objects.filter(warehouse=self.warehouse, product=duplicate).exists())
+
+    def test_duplicate_farmbox_id_same_unit_exact_snapshot_name(self):
+        Defensivo.objects.create(
+            produto="Different liquid product", unidade_medida="l_ha",
+            formulacao="liquido", tipo="herbicida",
+            id_farmbox=self.product.id_farmbox,
+        )
+        self.mutate(self.payload(amount=30))
+        self.assertEqual(FarmStockMovement.objects.get(kind="ap_exit").product_id, self.product.pk)
+        self.assertEqual(self.balance(), Decimal("70"))
+
+    def test_ambiguous_farmbox_id_without_name_match_is_rejected(self):
+        Defensivo.objects.create(
+            produto="Different liquid product", unidade_medida="l_ha",
+            formulacao="liquido", tipo="herbicida",
+            id_farmbox=self.product.id_farmbox,
+        )
+        self.mongo.doc["inputs"][0]["input"]["name"] = "Unmatched historical name"
+        with self.assertRaises(ValidationError):
+            self.mutate(self.payload(amount=30))
+        self.assertEqual(self.balance(), Decimal("100"))
+        self.assertFalse(self.mongo.doc["input_movimentations"])
+        self.assertFalse(FarmStockPending.objects.exists())
