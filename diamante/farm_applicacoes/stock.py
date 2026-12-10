@@ -73,10 +73,8 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
     if kind == "opening" and not created:
         raise ValidationError("Saldo inicial já registrado; utilize ajuste ou entrada.")
     result = balance.quantity + (n if kind in INCOMING else -n)
-    if result < 0:
-        raise ValidationError("Saldo físico insuficiente.")
-    if result >= Decimal("1000000000000"):
-        raise ValidationError("Saldo acima do limite permitido.")
+    if abs(result) >= Decimal("1000000000000"):
+        raise ValidationError("Saldo fora do limite permitido.")
     balance.quantity = result
     balance.save(update_fields=["quantity", "updated_at"])
     return FarmStockMovement.objects.create(warehouse=warehouse, product=product, unit=unit,
