@@ -31,6 +31,8 @@ def get_product(m):
     if len(rows) != 1:
         raise ValidationError("Vínculo do defensivo da AP inexistente ou ambíguo: " + str(pid))
     product = rows[0]
+    if product.tipo == "operacao":
+        raise ValidationError("Itens de operação não possuem movimentação de estoque.")
     if UNITS.get(product.unidade_medida) != m["unit"]:
         raise ValidationError("Unidade do defensivo da AP diverge do cadastro.")
     if m["kind"] == "removed" and not product.ativo:
