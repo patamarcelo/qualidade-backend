@@ -226,7 +226,16 @@ def application_action(request, project_id, application_id):
     data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
                            "email": actor.email or None, "username": None, "crea": None,
                            "farm_uid": actor.uid}
-    return Response(mutate_application(project.nome, app_id, data, actor.uid))
+    if data.get("action") in ("register_movement", "delete_movement"):
+        return Response(mutate_application(project.nome, app_id, data, actor.uid))
+    from django.db import transaction
+    from diamante.models import FarmStockPending
+    from .execution import Conflict
+    with transaction.atomic():
+        Projeto.objects.select_for_update().get(pk=project.pk)
+        if FarmStockPending.objects.filter(warehouse__projeto=project, application_id=app_id, state="pending").exists():
+            raise Conflict("Recupere a movimentação de estoque pendente antes de alterar esta AP.")
+        return Response(mutate_application(project.nome, app_id, data, actor.uid))
 
 
 @api_view(["GET"])
