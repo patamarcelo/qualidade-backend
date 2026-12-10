@@ -1,4 +1,5 @@
 from django.shortcuts import render
+from .protheus_observability import observe_fiscal_callback, record_payload, record_enriched
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_page
 
@@ -7123,6 +7124,7 @@ class DefensivoViewSet(viewsets.ModelViewSet):
 
 
     @action(detail=False, methods=["POST"])
+    @observe_fiscal_callback("nf_deleted")
     def payload_from_protheus_delete_nf(self, request):
 
         # 1) Lê o body bruto primeiro
@@ -7152,6 +7154,7 @@ class DefensivoViewSet(viewsets.ModelViewSet):
         if isinstance(payload, QueryDict):
             payload = payload.dict()
 
+        record_payload(request, payload)
         received_at = timezone.now()
 
         headers_dict = dict(request.headers) if hasattr(request, "headers") else {}
@@ -7227,6 +7230,7 @@ class DefensivoViewSet(viewsets.ModelViewSet):
 
 
     @action(detail=False, methods=["POST"])
+    @observe_fiscal_callback("nf_received")
     def payload_from_protheus_to_farmbox(self, request):
         try:
             raw_body = request.body.decode("utf-8") if request.body else ""
@@ -7256,6 +7260,7 @@ class DefensivoViewSet(viewsets.ModelViewSet):
         if not isinstance(parsed_data, dict):
             parsed_data = {}
 
+        record_payload(request, parsed_data)
         logger.warning("PAYLOAD FINAL PROTHEUS: %s", parsed_data)
 
         doc = parsed_data.get("doc") or "-"
@@ -7345,6 +7350,7 @@ class DefensivoViewSet(viewsets.ModelViewSet):
 
         payload_enriched = dict(parsed_data)
         payload_enriched["itens"] = itens_enriched
+        record_enriched(request, payload_enriched)
 
         received_at = timezone.now()
 
