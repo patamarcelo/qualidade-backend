@@ -2205,3 +2205,22 @@ class FarmboxPlantioSyncState(Base):
 
     def __str__(self):
         return f"{self.safra} - {self.last_sync_at or 'Nunca sincronizado'}"
+
+class FarmWarehouse(models.Model):
+    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT, related_name="farm_warehouses")
+    name = models.CharField(max_length=120)
+    active = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
+    filial = models.CharField(max_length=20, blank=True, default="")
+    armazem = models.CharField(max_length=20, blank=True, default="")
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["projeto", "name"], name="farm_wh_project_name"),
+            models.UniqueConstraint(fields=["projeto"], condition=models.Q(is_default=True), name="farm_wh_one_default"),
+            models.CheckConstraint(check=models.Q(is_default=False) | models.Q(active=True), name="farm_wh_default_active"),
+        ]
+
+    def __str__(self):
+        return f"{self.projeto.nome} / {self.name}"
