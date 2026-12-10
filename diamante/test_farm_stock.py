@@ -8,7 +8,8 @@ from django.test import TransactionTestCase
 from django.utils import timezone
 
 from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmStockBalance, FarmStockMovement, FarmStockPending
-from diamante.farm_applicacoes.stock import post_manual
+from diamante.farm_applicacoes.stock import post_manual, reverse_manual
+from rest_framework.exceptions import ValidationError
 from diamante.farm_applicacoes.stock_bridge import mutate_stock_application, pending_guard
 from diamante.farm_applicacoes.execution import Conflict
 
@@ -118,3 +119,24 @@ class FarmStockBridgeTests(TransactionTestCase):
         self.assertEqual(self.balance(), Decimal("100"))
         self.assertEqual(len(self.mongo.doc["input_movimentations"]), 1)
         self.assertFalse(FarmStockPending.objects.exists())
+
+
+    def test_reverse_opening_once_and_register_corrected_opening(self):
+        opening = FarmStockMovement.objects.get(kind="opening")
+        self.mutate(self.payload(amount=30))
+        reversal = reverse_manual(self.warehouse.pk, self.project.pk, opening.pk, uuid4(), "tester")
+        self.assertEqual(self.balance(), Decimal("-30"))
+        self.assertEqual(reversal.reverses_id, opening.pk)
+        self.assertEqual(reverse_manual(self.warehouse.pk, self.project.pk, opening.pk, uuid4(), "tester").pk, reversal.pk)
+        self.assertEqual(self.balance(), Decimal("-30"))
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "opening", "product_id": self.product.pk,
+            "quantity": "120", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("90"))
+        with self.assertRaises(ValidationError):
+            reverse_manual(self.warehouse.pk, self.project.pk,
+                FarmStockMovement.objects.get(kind="ap_exit").pk, uuid4(), "tester")
+
+    def test_manual_exit_without_stock(self):
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "exit", "product_id": self.product.pk,
+            "quantity": "120", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("-20"))
