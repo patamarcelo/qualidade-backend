@@ -2213,6 +2213,7 @@ class FarmWarehouse(models.Model):
     is_default = models.BooleanField(default=False)
     filial = models.CharField(max_length=20, blank=True, default="")
     armazem = models.CharField(max_length=20, blank=True, default="")
+    stock_enabled_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["name"]
@@ -2244,11 +2245,14 @@ class FarmStockMovement(models.Model):
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
     unit = models.CharField(max_length=8)
-    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo")])
+    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo"), ("ap_exit", "Retirada AP"), ("ap_return", "Devolução AP"), ("ap_reverse_in", "Estorno de retirada AP"), ("ap_reverse_out", "Estorno de devolução AP")])
     quantity = models.DecimalField(max_digits=18, decimal_places=6)
     balance_after = models.DecimalField(max_digits=18, decimal_places=6)
     operation_id = models.UUIDField(unique=True)
     actor_uid = models.CharField(max_length=128)
+    application_id = models.BigIntegerField(null=True, blank=True)
+    application_code = models.CharField(max_length=80, blank=True, default="")
+    ap_movement_id = models.BigIntegerField(null=True, blank=True, db_index=True)
     note = models.CharField(max_length=2000)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -2259,3 +2263,19 @@ class FarmStockMovement(models.Model):
             models.CheckConstraint(check=models.Q(balance_after__gte=0), name="farm_stock_move_nonnegative"),
         ]
         indexes = [models.Index(fields=["warehouse", "product", "-id"], name="farm_stock_move_lookup")]
+
+
+class FarmStockPending(models.Model):
+    """Durable intent; blocks stock writes until the Mongo outcome is resolved."""
+    operation_id = models.UUIDField(primary_key=True, serialize=False)
+    warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
+    application_id = models.BigIntegerField()
+    application_code = models.CharField(max_length=80)
+    actor_uid = models.CharField(max_length=128)
+    expected_version = models.CharField(max_length=80)
+    entries = models.JSONField(default=list)
+    state = models.CharField(max_length=16, default="pending", db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["warehouse"], condition=models.Q(state="pending"), name="farm_stock_one_pending_wh")]
