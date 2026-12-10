@@ -2,6 +2,7 @@
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 from rest_framework.exceptions import ValidationError, PermissionDenied, NotFound
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
@@ -35,7 +36,9 @@ def movement_data(m):
             "quantity": str(m.quantity), "balance_after": str(m.balance_after),
             "note": m.note, "actor_uid": m.actor_uid, "created_at": m.created_at.isoformat(),
             "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True,
-            "application": m.application_code or None, "ap_movement_id": m.ap_movement_id}
+            "application": m.application_code or None, "ap_movement_id": m.ap_movement_id,
+            "reverses_id": m.reverses_id, "reversed": getattr(m, "is_reversed", False),
+            "can_delete": m.kind in INCOMING | OUTGOING and m.application_id is None and not m.reverses_id and not getattr(m, "is_reversed", False)}
 
 
 @transaction.atomic
@@ -70,7 +73,7 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
     balance, created = FarmStockBalance.objects.get_or_create(warehouse=warehouse, product=product, defaults={"unit": unit})
     if balance.unit != unit:
         raise ValidationError("Unidade do produto divergente do saldo cadastrado.")
-    if kind == "opening" and not created:
+    if kind == "opening" and FarmStockMovement.objects.filter(warehouse=warehouse, product=product, kind="opening", reversal__isnull=True).exists():
         raise ValidationError("Saldo inicial já registrado; utilize ajuste ou entrada.")
     result = balance.quantity + (n if kind in INCOMING else -n)
     if abs(result) >= Decimal("1000000000000"):
@@ -150,8 +153,8 @@ def stock(request, project_id, warehouse_id):
             raise ValidationError("Informe os dados da movimentação.")
         m = post_manual(warehouse.pk, project_id, request.data, actor.uid)
         return Response({"movement": movement_data(m)})
-    balances = FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").order_by("product__produto")
-    moves = FarmStockMovement.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product")
+    balances = FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").annotate(has_opening=Exists(FarmStockMovement.objects.filter(warehouse=warehouse, product_id=OuterRef("product_id"), kind="opening", reversal__isnull=True))).order_by("product__produto")
+    moves = FarmStockMovement.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").annotate(is_reversed=Exists(FarmStockMovement.objects.filter(reverses_id=OuterRef("pk"))))
     if request.query_params.get("product_id"):
         try:
             moves = moves.filter(product_id=int(request.query_params["product_id"]))
@@ -172,7 +175,8 @@ def stock(request, project_id, warehouse_id):
         "stock_enabled_at": warehouse.stock_enabled_at.isoformat() if warehouse.stock_enabled_at else None},
         "pending": {"operation_id": str(pending.operation_id), "application": pending.application_code} if pending else None,
         "balances": [{"product_id": b.product_id, "product": b.product.produto,
-            "category": b.product.get_tipo_display(), "unit": b.unit, "quantity": str(b.quantity)} for b in balances],
+            "category": b.product.get_tipo_display(), "unit": b.unit, "quantity": str(b.quantity),
+            "has_opening": b.has_opening} for b in balances],
         "movements": history[:200], "movement_limit": 200, "application_history_error": history_error})
 
 
@@ -222,3 +226,49 @@ def recover(request, project_id, warehouse_id):
         return Response(finish(collection, query, warehouse.pk, pending.operation_id))
     finally:
         collection.database.client.close()
+
+
+@transaction.atomic
+def reverse_manual(warehouse_id, project_id, movement_id, operation_id, actor_uid):
+    warehouse = FarmWarehouse.objects.select_for_update().filter(pk=warehouse_id, projeto_id=project_id).first()
+    if warehouse is None:
+        raise NotFound("Almoxarifado não encontrado.")
+    pending_guard(warehouse)
+    try:
+        op = UUID(str(operation_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationError("Identificador da operação inválido.")
+    original = FarmStockMovement.objects.filter(pk=movement_id, warehouse=warehouse).first()
+    if original is None:
+        raise NotFound("Movimentação não encontrada.")
+    if original.kind not in INCOMING | OUTGOING or original.application_id is not None or original.reverses_id:
+        raise ValidationError("Somente lançamentos manuais podem ser excluídos aqui. Corrija retiradas e devoluções na AP.")
+    existing = FarmStockMovement.objects.filter(reverses=original).first()
+    if existing:
+        return existing
+    if FarmStockMovement.objects.filter(operation_id=op).exists():
+        raise ValidationError("Identificador já utilizado em outra operação.")
+    balance = FarmStockBalance.objects.filter(warehouse=warehouse, product=original.product).first()
+    if balance is None or balance.unit != original.unit:
+        raise ValidationError("Saldo físico inconsistente; regularize antes de estornar.")
+    incoming = original.kind in INCOMING
+    result = balance.quantity + (-original.quantity if incoming else original.quantity)
+    if abs(result) >= Decimal("1000000000000"):
+        raise ValidationError("Saldo fora do limite permitido.")
+    balance.quantity = result
+    balance.save(update_fields=["quantity", "updated_at"])
+    return FarmStockMovement.objects.create(warehouse=warehouse, product=original.product,
+        unit=original.unit, kind="manual_reverse_out" if incoming else "manual_reverse_in",
+        quantity=original.quantity, balance_after=result, operation_id=op, actor_uid=actor_uid,
+        reverses=original, note="Estorno do lançamento #" + str(original.pk) + " — " + original.get_kind_display())
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def reverse(request, project_id, warehouse_id, movement_id):
+    actor, warehouse = scope(request, project_id, warehouse_id)
+    if not isinstance(request.data, dict) or request.data.get("confirm_delete") is not True:
+        raise ValidationError("Confirme a exclusão do lançamento.")
+    movement = reverse_manual(warehouse.pk, project_id, movement_id, request.data.get("operation_id"), actor.uid)
+    return Response({"movement": movement_data(movement)})
