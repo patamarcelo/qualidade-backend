@@ -26,16 +26,28 @@ def pending_guard(warehouse):
         raise Conflict("Há uma movimentação de AP pendente neste almoxarifado. Recupere-a antes de movimentar o estoque.")
 
 
-def get_product(m):
+def get_product(m, snapshot=None):
     pid = m["input_id"]
-    rows = list(Defensivo.objects.filter(Q(id_farmbox=pid) | Q(pk=pid, id_farmbox__isnull=True))[:2])
-    if len(rows) != 1:
-        raise ValidationError("Vínculo do defensivo da AP inexistente ou ambíguo: " + str(pid))
+    candidates = Defensivo.objects.filter(Q(id_farmbox=pid) | Q(pk=pid, id_farmbox__isnull=True))
+    # A shared external ID is not a unique product key. Match the AP's
+    # physical unit before considering activity, so a return never gets
+    # redirected to a different product merely because it is active.
+    dosage_units = [key for key, unit in UNITS.items() if unit == m["unit"]]
+    rows = list(candidates.filter(unidade_medida__in=dosage_units).exclude(tipo="operacao"))
+    if not rows:
+        raise ValidationError("Vínculo do defensivo da AP inexistente ou unidade incompatível: " + str(pid))
+    if len(rows) > 1:
+        # Exact normalized snapshot name only; never guess by similarity
+        # or choose an arbitrary active product among duplicate IDs.
+        from unicodedata import normalize
+        def name_key(value):
+            return " ".join(normalize("NFKC", str(value or "")).casefold().split())
+        name = name_key((snapshot or {}).get("name"))
+        matches = [p for p in rows if name and name_key(p.produto) == name]
+        if len(matches) != 1:
+            raise ValidationError("Vínculo do defensivo da AP ambíguo: " + str(pid) + ". Revise o cadastro.")
+        rows = matches
     product = rows[0]
-    if product.tipo == "operacao":
-        raise ValidationError("Itens de operação não possuem movimentação de estoque.")
-    if UNITS.get(product.unidade_medida) != m["unit"]:
-        raise ValidationError("Unidade do defensivo da AP diverge do cadastro.")
     if m["kind"] == "removed" and not product.ativo:
         raise ValidationError("Defensivo inativo: " + product.produto)
     return product
@@ -48,7 +60,9 @@ def ledger_entries(warehouse, original, changed, action):
         for m in changed.get("input_movimentations", []):
             if m["id"] in old_ids:
                 continue
-            product = get_product(m)
+            snapshot = next((item["input"] for item in changed.get("inputs", []) + changed.get("farm_removed_inputs", [])
+                             if item["input"]["id"] == m["input_id"]), None)
+            product = get_product(m, snapshot)
             entries.append({"product_id": product.pk, "unit": m["unit"], "quantity": str(m["value"]),
                             "kind": "ap_exit" if m["kind"] == "removed" else "ap_return", "movement_id": m["id"]})
     else:
