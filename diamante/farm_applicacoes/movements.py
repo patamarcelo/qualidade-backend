@@ -100,3 +100,34 @@ def reconcile(doc, now):
         fail("Área aplicada deve ser positiva.")
     doc["farm_inputs_reconciled_at"] = now
     summarize(doc, now)
+
+
+def delete_movement(doc, data, now, entry):
+    """Remove one active record, preserving it in the existing execution audit."""
+    if doc.get("farm_schema_version") != 2:
+        fail("Versão de aplicação incompatível com movimentações.")
+    if doc.get("farm_inputs_reconciled_at"):
+        fail("Reabra a conciliação antes de excluir movimentações.")
+    if data.get("confirm_delete") is not True:
+        fail("Confirme a exclusão da movimentação.")
+    movement_id = data.get("movement_id")
+    if type(movement_id) is not int:
+        fail("Movimentação inválida.")
+    movements = doc.get("input_movimentations", [])
+    target = next((m for m in movements if m.get("id") == movement_id), None)
+    if target is None:
+        fail("Movimentação não encontrada.")
+    remaining = [m for m in movements if m.get("id") != movement_id]
+    # Preserve chronological validity as well as final balance, per product/warehouse/unit.
+    balances = {}
+    for m in remaining:
+        key = (m["input_id"], m["storage_id"], m["unit"])
+        if m["kind"] not in ("removed", "returned"):
+            fail("Tipo de movimentação desconhecido.")
+        sign = 1 if m["kind"] == "removed" else -1
+        balances[key] = balances.get(key, Decimal(0)) + sign * decimal(m["value"])
+        if balances[key] < 0:
+            fail("Exclusão deixaria uma devolução sem retirada suficiente. Exclua primeiro a devolução correspondente.")
+    doc["input_movimentations"] = remaining
+    entry["deleted_movement"] = target
+    summarize(doc, now)
