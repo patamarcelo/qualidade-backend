@@ -178,16 +178,24 @@ def change_document(original, data, uid, now):
         upgrade_ouro_branco_ap1(doc, now)
     progress = doc.setdefault("progresses", [])
     entry = {"operation_id": operation_id, "action": action, "uid": uid, "at": now}
-    if action in ("register_movement", "reconcile_inputs", "reopen_inputs"):
-        from .movements import register, reconcile
+    if action in ("register_movement", "delete_movement", "reconcile_inputs", "reopen_inputs"):
+        from .movements import register, reconcile, delete_movement
         if action == "register_movement":
             register(doc, data, now, uid, entry)
+        elif action == "delete_movement":
+            delete_movement(doc, data, now, entry)
         elif action == "reconcile_inputs":
             reconcile(doc, now)
         else:
             doc["farm_inputs_reconciled_at"] = None
             for item in doc.get("inputs", []) + doc.get("farm_removed_inputs", []):
                 item["applied"] = item["consumed"] = item["applied_dosage_value"] = 0
+    elif action == "edit_observations":
+        note = data.get("observations")
+        if not isinstance(note, str) or len(note) > 2000:
+            fail("Observações inválidas; utilize até 2000 caracteres.")
+        entry["previous_observations"] = doc.get("observations")
+        doc["observations"] = note.strip()
     elif action in ("progress", "delete_progress"):
         if status in ("closed", "finalized"):
             fail("Reabra a aplicação antes de alterar progressões.")
