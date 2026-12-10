@@ -2274,6 +2274,7 @@ class FarmStockPending(models.Model):
     actor_uid = models.CharField(max_length=128)
     expected_version = models.CharField(max_length=80)
     entries = models.JSONField(default=list)
+    payload = models.JSONField(default=dict)
     state = models.CharField(max_length=16, default="pending", db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
