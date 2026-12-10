@@ -2237,7 +2237,6 @@ class FarmStockBalance(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["warehouse", "product"], name="farm_stock_wh_product"),
-            models.CheckConstraint(check=models.Q(quantity__gte=0), name="farm_stock_nonnegative"),
         ]
 
 
@@ -2260,7 +2259,6 @@ class FarmStockMovement(models.Model):
         ordering = ["-id"]
         constraints = [
             models.CheckConstraint(check=models.Q(quantity__gt=0), name="farm_stock_move_positive"),
-            models.CheckConstraint(check=models.Q(balance_after__gte=0), name="farm_stock_move_nonnegative"),
         ]
         indexes = [models.Index(fields=["warehouse", "product", "-id"], name="farm_stock_move_lookup")]
 
