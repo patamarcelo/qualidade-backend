@@ -2244,7 +2244,7 @@ class FarmStockMovement(models.Model):
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
     unit = models.CharField(max_length=8)
-    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo"), ("ap_exit", "Retirada AP"), ("ap_return", "Devolução AP"), ("ap_reverse_in", "Estorno de retirada AP"), ("ap_reverse_out", "Estorno de devolução AP")])
+    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo"), ("ap_exit", "Retirada AP"), ("ap_return", "Devolução AP"), ("ap_reverse_in", "Estorno de retirada AP"), ("ap_reverse_out", "Estorno de devolução AP"), ("manual_reverse_in", "Estorno de saída"), ("manual_reverse_out", "Estorno de entrada")])
     quantity = models.DecimalField(max_digits=18, decimal_places=6)
     balance_after = models.DecimalField(max_digits=18, decimal_places=6)
     operation_id = models.UUIDField(unique=True)
@@ -2252,6 +2252,7 @@ class FarmStockMovement(models.Model):
     application_id = models.BigIntegerField(null=True, blank=True)
     application_code = models.CharField(max_length=80, blank=True, default="")
     ap_movement_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    reverses = models.OneToOneField("self", null=True, blank=True, on_delete=models.PROTECT, related_name="reversal")
     note = models.CharField(max_length=2000)
     created_at = models.DateTimeField(auto_now_add=True)
 
