@@ -114,6 +114,51 @@ def recompute(doc, now):
         doc["last_movimentation_date"] = dates[-1] if dates else None
 
 
+def upgrade_ouro_branco_ap1(doc, now):
+    """One-time upgrade of the sole known legacy AP, on an authorized write."""
+    if doc.get("farm_schema_version") == 2:
+        return
+    if (doc.get("id") != -4573 or doc.get("farmApplicacoes") is not True
+            or doc.get("code") != "AP1" or not doc.get("plantations")
+            or any(r["plantation"].get("farm_name") != "Projeto Ouro Branco"
+                   for r in doc["plantations"])):
+        return
+    if (doc.get("farm_schema_version") not in (None, 1)
+            or doc.get("status") not in ("sought", "active")
+            or doc.get("progresses") or doc.get("input_movimentations")
+            or any(decimal(r.get("applied_area", 0)) for r in doc["plantations"])
+            or any(decimal(i.get("applied", 0)) or decimal(i.get("consumed", 0))
+                   for i in doc.get("inputs", []) + doc.get("farm_removed_inputs", []))):
+        fail("A AP antiga mudou e precisa de revisão antes da atualização.")
+    from .services import default_storage_id
+    from diamante.models import Projeto
+    project = Projeto.objects.filter(nome="Projeto Ouro Branco").first()
+    if project is None:
+        fail("Projeto da AP antiga não encontrado.")
+    storage = default_storage_id(project.pk)
+    doc.update(farm_schema_version=2, farm_progress_sequence=0,
+               farm_movement_sequence=0, farm_inputs_reconciled_at=None,
+               farm_legacy_upgraded_at=now)
+    for k in ("activity_type", "finisher", "mixer", "operator"):
+        doc.setdefault(k, None)
+    doc.setdefault("operation_type", "pulverization")
+    for position, row in enumerate(doc["plantations"], 1):
+        row.setdefault("position", position)
+        p = row["plantation"]
+        p.setdefault("closed_date", None)
+        p["farm"].setdefault("storage_id", storage)
+        for k in ("rain_start_date", "rain_end_date"):
+            p["harvest"].setdefault(k, None)
+    for item in doc.get("inputs", []) + doc.get("farm_removed_inputs", []):
+        product = item["input"]
+        product.setdefault("manufacturer", None)
+        product.setdefault("register", None)
+        if product.get("formulation") == "unit":
+            product["formulation"] = "unity"
+        item.update(farm_net_withdrawn=0, farm_preview_dosage=None)
+    recompute(doc, now)
+
+
 def change_document(original, data, uid, now):
     doc = deepcopy(original)
     action = data["action"]
@@ -129,9 +174,29 @@ def change_document(original, data, uid, now):
         return None
     if data.get("version") != original.get("updated_at"):
         raise Conflict()
+    if action == "register_movement":
+        upgrade_ouro_branco_ap1(doc, now)
     progress = doc.setdefault("progresses", [])
     entry = {"operation_id": operation_id, "action": action, "uid": uid, "at": now}
-    if action in ("progress", "delete_progress"):
+    if action in ("register_movement", "delete_movement", "reconcile_inputs", "reopen_inputs"):
+        from .movements import register, reconcile, delete_movement
+        if action == "register_movement":
+            register(doc, data, now, uid, entry)
+        elif action == "delete_movement":
+            delete_movement(doc, data, now, entry)
+        elif action == "reconcile_inputs":
+            reconcile(doc, now)
+        else:
+            doc["farm_inputs_reconciled_at"] = None
+            for item in doc.get("inputs", []) + doc.get("farm_removed_inputs", []):
+                item["applied"] = item["consumed"] = item["applied_dosage_value"] = 0
+    elif action == "edit_observations":
+        note = data.get("observations")
+        if not isinstance(note, str) or len(note) > 2000:
+            fail("Observações inválidas; utilize até 2000 caracteres.")
+        entry["previous_observations"] = doc.get("observations")
+        doc["observations"] = note.strip()
+    elif action in ("progress", "delete_progress"):
         if status in ("closed", "finalized"):
             fail("Reabra a aplicação antes de alterar progressões.")
         # Never recalculate an application with preexisting untracked execution.
@@ -225,6 +290,11 @@ def change_document(original, data, uid, now):
             doc["finisher"] = None
     else:
         fail("Operação inválida.")
+    if doc.get("input_movimentations") and action in ("progress", "delete_progress", "edit_plantations", "edit_inputs", "close", "reopen"):
+        from .movements import summarize
+        if doc.get("farm_inputs_reconciled_at") and action != "close":
+            fail("Reabra a conciliação de insumos antes de alterar a aplicação.")
+        summarize(doc, now)
     entry["previous_status"] = status
     entry["status"] = doc["status"]
     audit.append(entry)

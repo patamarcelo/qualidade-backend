@@ -53,6 +53,7 @@ def projects(request):
     actor = authenticated_user(request)
     claims, allowed = access(request, actor)
     permissions = {key: claims.get(key) is True for key in CLAIMS}
+    permissions["canMoveFarmInputs"] = claims.get("canMoveFarmInputs") is True
     permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
     permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
@@ -79,7 +80,7 @@ def applications(request, project_id):
     return Response({"applications": rows, "limit": 200})
 
 
-MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly",)
+MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly", "canMoveFarmInputs")
 
 
 @api_view(["GET", "PATCH"])
@@ -205,7 +206,8 @@ def application_action(request, project_id, application_id):
         raise ValidationError("Informe os dados da operação.")
     permission = {"progress": CLAIMS[1], "delete_progress": CLAIMS[2],
                   "close": CLAIMS[3], "reopen": CLAIMS[3], "delete_application": CLAIMS[4],
-                  "edit_plantations": CLAIMS[2], "edit_inputs": CLAIMS[2]}.get(data.get("action"))
+                  "edit_plantations": CLAIMS[2], "edit_inputs": CLAIMS[2],
+                  "register_movement": "canMoveFarmInputs", "delete_movement": "canMoveFarmInputs", "edit_observations": CLAIMS[2], "reconcile_inputs": CLAIMS[3], "reopen_inputs": CLAIMS[3]}.get(data.get("action"))
     if not permission:
         raise ValidationError("Operação inválida.")
     if data.get("action") == "delete_application":
@@ -214,6 +216,12 @@ def application_action(request, project_id, application_id):
     elif claims.get(permission) is not True:
         raise PermissionDenied("Você não possui permissão para esta operação.")
     data = dict(data)
+    if data.get("action") == "register_movement":
+        from diamante.models import FarmWarehouse
+        storage = data.get("storage_id")
+        if type(storage) is not int or storage >= 0 or not FarmWarehouse.objects.filter(pk=-storage, projeto=project, active=True).exists():
+            raise ValidationError("Almoxarifado inválido ou inativo.")
+        data["_validated_storage_id"] = storage
     data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
                            "email": actor.email or None, "username": None, "crea": None,
                            "farm_uid": actor.uid}
@@ -245,3 +253,16 @@ def application_catalog(request, project_id, application_id, kind):
     if not doc:
         raise NotFound("Aplicação não encontrada.")
     return Response(catalog(doc, kind, request.query_params.get("q", "")))
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def warehouses(request, project_id):
+    from diamante.models import FarmWarehouse
+    _, allowed = access(request)
+    if not allowed.filter(pk=project_id).exists():
+        raise NotFound("Projeto não encontrado.")
+    rows = FarmWarehouse.objects.filter(projeto_id=project_id).order_by("-is_default", "name")
+    return Response({"warehouses": [{"id": -w.pk, "name": w.name,
+        "active": w.active, "is_default": w.is_default} for w in rows]})
