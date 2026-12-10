@@ -1,7 +1,9 @@
 from django.urls import path
-from . import management
+from . import management, stock
 
 urlpatterns = [
+    path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/", stock.stock),
+    path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/catalog/", stock.catalog),
     path("projects/<int:project_id>/warehouses/", management.warehouses),
     path("projects/<int:project_id>/applications/<str:application_id>/catalog/<str:kind>/", management.application_catalog),
     path("projects/<int:project_id>/applications/<str:application_id>/actions/", management.application_action),
