@@ -13,6 +13,7 @@ from qualidade_project.mongo_api import conect_mongo_db
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
 from .stock_bridge import pending_guard, finish
+from .movements import is_operation
 
 INCOMING = {"opening", "entry", "adjustment_in"}
 OUTGOING = {"exit", "adjustment_out"}
@@ -62,7 +63,7 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
         if (old.warehouse_id, old.product_id, old.kind, old.quantity, old.note, old.actor_uid) != (warehouse_id, product_id, kind, n, note, actor_uid):
             raise ValidationError("Identificador já utilizado em outra operação.")
         return old
-    product = Defensivo.objects.filter(pk=product_id, ativo=True).first()
+    product = Defensivo.objects.filter(pk=product_id, ativo=True).exclude(tipo="operacao").first()
     if product is None or product.unidade_medida not in UNITS:
         raise ValidationError("Produto ativo com unidade válida não encontrado.")
     unit = UNITS[product.unidade_medida]
@@ -117,6 +118,8 @@ def application_history(warehouse):
                 if m["id"] in posted:
                     continue
                 p = products.get(m.get("input_id"), {})
+                if is_operation(p):
+                    continue
                 result.append({"id": "ap:" + str(doc["id"]) + ":" + str(m["id"]),
                     "product_id": None, "product": p.get("name") or str(m["input_id"]),
                     "category": p.get("input_type_name") or "", "unit": m["unit"],
@@ -149,8 +152,8 @@ def stock(request, project_id, warehouse_id):
             raise ValidationError("Informe os dados da movimentação.")
         m = post_manual(warehouse.pk, project_id, request.data, actor.uid)
         return Response({"movement": movement_data(m)})
-    balances = FarmStockBalance.objects.filter(warehouse=warehouse).select_related("product").order_by("product__produto")
-    moves = FarmStockMovement.objects.filter(warehouse=warehouse).select_related("product")
+    balances = FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").order_by("product__produto")
+    moves = FarmStockMovement.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product")
     if request.query_params.get("product_id"):
         try:
             moves = moves.filter(product_id=int(request.query_params["product_id"]))
@@ -180,7 +183,7 @@ def stock(request, project_id, warehouse_id):
 @permission_classes([AllowAny])
 def catalog(request, project_id, warehouse_id):
     scope(request, project_id, warehouse_id)
-    products = Defensivo.objects.filter(ativo=True, unidade_medida__in=UNITS).order_by("produto")
+    products = Defensivo.objects.filter(ativo=True, unidade_medida__in=UNITS).exclude(tipo="operacao").order_by("produto")
     return Response({"products": [{"id": p.pk, "name": p.produto,
         "category": p.get_tipo_display(), "unit": UNITS[p.unidade_medida]} for p in products]})
 
@@ -198,7 +201,7 @@ def activate(request, project_id, warehouse_id):
         if not warehouse.active:
             raise ValidationError("Almoxarifado inativo.")
         if not warehouse.stock_enabled_at:
-            if not FarmStockBalance.objects.filter(warehouse=warehouse).exists():
+            if not FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").exists():
                 raise ValidationError("Cadastre o inventário inicial antes de ativar.")
             warehouse.stock_enabled_at = timezone.now()
             warehouse.save(update_fields=["stock_enabled_at"])
