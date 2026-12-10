@@ -131,7 +131,17 @@ def change_document(original, data, uid, now):
         raise Conflict()
     progress = doc.setdefault("progresses", [])
     entry = {"operation_id": operation_id, "action": action, "uid": uid, "at": now}
-    if action in ("progress", "delete_progress"):
+    if action in ("register_movement", "reconcile_inputs", "reopen_inputs"):
+        from .movements import register, reconcile
+        if action == "register_movement":
+            register(doc, data, now, uid, entry)
+        elif action == "reconcile_inputs":
+            reconcile(doc, now)
+        else:
+            doc["farm_inputs_reconciled_at"] = None
+            for item in doc.get("inputs", []) + doc.get("farm_removed_inputs", []):
+                item["applied"] = item["consumed"] = item["applied_dosage_value"] = 0
+    elif action in ("progress", "delete_progress"):
         if status in ("closed", "finalized"):
             fail("Reabra a aplicação antes de alterar progressões.")
         # Never recalculate an application with preexisting untracked execution.
@@ -225,6 +235,11 @@ def change_document(original, data, uid, now):
             doc["finisher"] = None
     else:
         fail("Operação inválida.")
+    if doc.get("input_movimentations") and action in ("progress", "delete_progress", "edit_plantations", "edit_inputs", "close", "reopen"):
+        from .movements import summarize
+        if doc.get("farm_inputs_reconciled_at") and action != "close":
+            fail("Reabra a conciliação de insumos antes de alterar a aplicação.")
+        summarize(doc, now)
     entry["previous_status"] = status
     entry["status"] = doc["status"]
     audit.append(entry)
