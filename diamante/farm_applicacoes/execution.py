@@ -330,6 +330,9 @@ def mutate_application(project, app_id, data, uid):
         original = collection.find_one(query)
         if original is None:
             raise NotFound("Aplicação não encontrada.")
+        if data.get("action") in ("register_movement", "delete_movement"):
+            from .stock_bridge import mutate_stock_application
+            return mutate_stock_application(collection, query, original, data, uid)
         if data.get("action") == "delete_application":
             if data.get("version") != original.get("updated_at"):
                 raise Conflict()
