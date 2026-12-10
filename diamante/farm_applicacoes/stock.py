@@ -30,6 +30,26 @@ def quantity(value):
         raise ValidationError("Informe quantidade positiva com até seis casas decimais.")
 
 
+def balance_queryset(warehouse):
+    return FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").annotate(
+        has_opening=Exists(FarmStockMovement.objects.filter(warehouse=warehouse, product_id=OuterRef("product_id"), kind="opening", reversal__isnull=True)))
+
+
+def balance_data(b):
+    return {"product_id": b.product_id, "product": b.product.produto,
+            "category": b.product.get_tipo_display(), "unit": b.unit, "quantity": str(b.quantity),
+            "has_opening": b.has_opening}
+
+
+def mutation_data(warehouse, movement):
+    # Current authoritative balance, including a retry of an older movement.
+    movement = FarmStockMovement.objects.select_related("product").annotate(
+        is_reversed=Exists(FarmStockMovement.objects.filter(reverses_id=OuterRef("pk")))).get(pk=movement.pk)
+    balance = balance_queryset(warehouse).filter(product_id=movement.product_id).first()
+    return {"warehouse_id": warehouse.pk, "movement": movement_data(movement),
+            "balance": balance_data(balance) if balance else None}
+
+
 def movement_data(m):
     return {"id": m.pk, "product_id": m.product_id, "product": m.product.produto,
             "category": m.product.get_tipo_display(), "unit": m.unit, "kind": m.kind,
@@ -152,8 +172,8 @@ def stock(request, project_id, warehouse_id):
         if not isinstance(request.data, dict):
             raise ValidationError("Informe os dados da movimentação.")
         m = post_manual(warehouse.pk, project_id, request.data, actor.uid)
-        return Response({"movement": movement_data(m)})
-    balances = FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").annotate(has_opening=Exists(FarmStockMovement.objects.filter(warehouse=warehouse, product_id=OuterRef("product_id"), kind="opening", reversal__isnull=True))).order_by("product__produto")
+        return Response(mutation_data(warehouse, m))
+    balances = balance_queryset(warehouse).order_by("product__produto")
     moves = FarmStockMovement.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").annotate(is_reversed=Exists(FarmStockMovement.objects.filter(reverses_id=OuterRef("pk"))))
     if request.query_params.get("product_id"):
         try:
@@ -174,9 +194,7 @@ def stock(request, project_id, warehouse_id):
     return Response({"warehouse": {"id": warehouse.pk, "name": warehouse.name, "active": warehouse.active,
         "stock_enabled_at": warehouse.stock_enabled_at.isoformat() if warehouse.stock_enabled_at else None},
         "pending": {"operation_id": str(pending.operation_id), "application": pending.application_code} if pending else None,
-        "balances": [{"product_id": b.product_id, "product": b.product.produto,
-            "category": b.product.get_tipo_display(), "unit": b.unit, "quantity": str(b.quantity),
-            "has_opening": b.has_opening} for b in balances],
+        "balances": [balance_data(b) for b in balances],
         "movements": history[:200], "movement_limit": 200, "application_history_error": history_error})
 
 
@@ -271,4 +289,4 @@ def reverse(request, project_id, warehouse_id, movement_id):
     if not isinstance(request.data, dict) or request.data.get("confirm_delete") is not True:
         raise ValidationError("Confirme a exclusão do lançamento.")
     movement = reverse_manual(warehouse.pk, project_id, movement_id, request.data.get("operation_id"), actor.uid)
-    return Response({"movement": movement_data(movement)})
+    return Response(mutation_data(warehouse, movement))
