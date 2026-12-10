@@ -12,6 +12,7 @@ from diamante.models import FarmWarehouse, FarmStockPending, FarmStockBalance, F
 from .services import UNITS
 from .execution import Conflict, change_document, application_summary
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 NAMESPACE = UUID("6b132291-877e-4f41-8ad0-44222d8965a0")
 
@@ -59,8 +60,13 @@ def ledger_entries(warehouse, original, changed, action):
                             "kind": "ap_reverse_in" if posted.kind == "ap_exit" else "ap_reverse_out",
                             "movement_id": removed["id"]})
         elif warehouse.stock_enabled_at:
-            # Historical unposted removals must not silently change the opening inventory.
-            raise ValidationError("Movimentação anterior ao controle físico: exclusão bloqueada para preservar o inventário inicial. Utilize um ajuste de estoque se necessário.")
+            # Only verified pre-activation movements may be removed without a physical reversal.
+            dt = parse_datetime(removed.get("datetime") or "")
+            if dt is not None and timezone.is_naive(dt):
+                dt = timezone.make_aware(dt)
+            if dt is None or dt >= warehouse.stock_enabled_at:
+                raise ValidationError("Movimentação posterior à ativação sem lançamento físico. Verifique a integração antes de excluir.")
+            changed["farm_execution_audit"][-1]["farm_stock_effect"] = "historical_no_reversal"
     return entries
 
 
@@ -202,6 +208,12 @@ def mutate_stock_application(collection, query, original, data, uid):
         if not warehouse.active:
             raise ValidationError("Almoxarifado inativo.")
         entries = ledger_entries(warehouse, original, changed, data["action"])
+        if not entries:
+            # Historical correction only: no physical balance was changed by the original.
+            guard = {**query, "_id": original["_id"], "updated_at": original.get("updated_at")}
+            if collection.replace_one(guard, changed).modified_count != 1:
+                raise Conflict()
+            return response(changed)
         check_balances(warehouse, entries)
         payload = request_payload(data)
         FarmStockPending.objects.create(operation_id=op, warehouse=warehouse, application_id=original["id"],
