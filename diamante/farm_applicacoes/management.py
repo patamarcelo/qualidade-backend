@@ -245,3 +245,16 @@ def application_catalog(request, project_id, application_id, kind):
     if not doc:
         raise NotFound("Aplicação não encontrada.")
     return Response(catalog(doc, kind, request.query_params.get("q", "")))
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def warehouses(request, project_id):
+    from diamante.models import FarmWarehouse
+    _, allowed = access(request)
+    if not allowed.filter(pk=project_id).exists():
+        raise NotFound("Projeto não encontrado.")
+    rows = FarmWarehouse.objects.filter(projeto_id=project_id).order_by("-is_default", "name")
+    return Response({"warehouses": [{"id": -w.pk, "name": w.name,
+        "active": w.active, "is_default": w.is_default} for w in rows]})
