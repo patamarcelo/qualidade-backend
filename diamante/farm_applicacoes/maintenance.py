@@ -25,6 +25,16 @@ def locked_ids(doc):
     return {r["id"] for p in doc.get("progresses", []) for r in p.get("plantations", [])} | {
         r["id"] for r in doc["plantations"] if area(r.get("applied_area", 0)) > 0}
 
+def product_catalog(search=""):
+    qs = Defensivo.objects.filter(ativo=True, unidade_medida__in=UNITS)
+    if search:
+        qs = qs.filter(produto__icontains=search[:100])
+    return [{"id": p.pk, "operational_id": operational_id(p), "name": p.produto,
+             "category": p.get_tipo_display(), "category_code": p.tipo,
+             "unit": p.unidade_medida, "stock_unit": UNITS[p.unidade_medida]}
+            for p in qs.order_by("produto", "pk").iterator(chunk_size=1000)]
+
+
 def catalog(doc, kind, search=""):
     if kind == "plantations":
         existing = {key(r["plantation"]): r for r in doc["plantations"]}
@@ -38,12 +48,7 @@ def catalog(doc, kind, search=""):
                 "locked": bool(r and r["id"] in locked)})
         return {"plantations": result}
     if kind == "inputs":
-        qs = Defensivo.objects.filter(ativo=True, unidade_medida__in=UNITS)
-        if search:
-            qs = qs.filter(produto__icontains=search[:100])
-        return {"inputs": [{"id": p.pk, "operational_id": operational_id(p),
-            "name": p.produto, "category": p.get_tipo_display(), "unit": p.unidade_medida}
-            for p in qs.order_by("produto", "pk").iterator(chunk_size=1000)]}
+        return {"inputs": product_catalog(search)}
     fail("Catálogo inválido.")
 
 def next_id(doc):

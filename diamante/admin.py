@@ -7375,12 +7375,44 @@ class FarmboxPlantioSyncStateAdmin(admin.ModelAdmin):
     )
 
 
-from diamante.models import FarmWarehouse
+from diamante.models import FarmWarehouse, FarmStockBalance, FarmStockMovement, FarmStockPending
 
 @admin.register(FarmWarehouse)
 class FarmWarehouseAdmin(admin.ModelAdmin):
-    list_display = ("name", "projeto", "active", "is_default", "filial", "armazem")
+    list_display = ("name", "projeto", "active", "is_default", "filial", "armazem", "stock_enabled_at")
+    readonly_fields = ("stock_enabled_at",)
     list_filter = ("active", "is_default", "projeto")
     search_fields = ("name", "projeto__nome")
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class FarmStockReadOnlyAdmin(admin.ModelAdmin):
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(FarmStockBalance)
+class FarmStockBalanceAdmin(FarmStockReadOnlyAdmin):
+    list_display = ("warehouse", "product", "unit", "quantity", "updated_at")
+    list_filter = ("warehouse", "unit")
+    search_fields = ("product__produto", "warehouse__name")
+
+
+@admin.register(FarmStockMovement)
+class FarmStockMovementAdmin(FarmStockReadOnlyAdmin):
+    list_display = ("warehouse", "product", "kind", "quantity", "balance_after", "application_code", "created_at")
+    list_filter = ("warehouse", "kind")
+    search_fields = ("product__produto", "application_code", "operation_id")
+
+
+@admin.register(FarmStockPending)
+class FarmStockPendingAdmin(FarmStockReadOnlyAdmin):
+    list_display = ("operation_id", "warehouse", "application_code", "state", "created_at")
+    list_filter = ("warehouse", "state")

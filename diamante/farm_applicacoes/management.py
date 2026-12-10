@@ -54,6 +54,7 @@ def projects(request):
     claims, allowed = access(request, actor)
     permissions = {key: claims.get(key) is True for key in CLAIMS}
     permissions["canMoveFarmInputs"] = claims.get("canMoveFarmInputs") is True
+    permissions["canManageFarmStock"] = claims.get("canManageFarmStock") is True
     permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
     permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
@@ -80,7 +81,7 @@ def applications(request, project_id):
     return Response({"applications": rows, "limit": 200})
 
 
-MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly", "canMoveFarmInputs")
+MANAGED_CLAIMS = CLAIMS + ("farmApplicacoesOnly", "canMoveFarmInputs", "canManageFarmStock")
 
 
 @api_view(["GET", "PATCH"])
@@ -225,7 +226,16 @@ def application_action(request, project_id, application_id):
     data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
                            "email": actor.email or None, "username": None, "crea": None,
                            "farm_uid": actor.uid}
-    return Response(mutate_application(project.nome, app_id, data, actor.uid))
+    if data.get("action") in ("register_movement", "delete_movement"):
+        return Response(mutate_application(project.nome, app_id, data, actor.uid))
+    from django.db import transaction
+    from diamante.models import FarmStockPending
+    from .execution import Conflict
+    with transaction.atomic():
+        Projeto.objects.select_for_update().get(pk=project.pk)
+        if FarmStockPending.objects.filter(warehouse__projeto=project, application_id=app_id, state="pending").exists():
+            raise Conflict("Recupere a movimentação de estoque pendente antes de alterar esta AP.")
+        return Response(mutate_application(project.nome, app_id, data, actor.uid))
 
 
 @api_view(["GET"])
@@ -266,3 +276,17 @@ def warehouses(request, project_id):
     rows = FarmWarehouse.objects.filter(projeto_id=project_id).order_by("-is_default", "name")
     return Response({"warehouses": [{"id": -w.pk, "name": w.name,
         "active": w.active, "is_default": w.is_default} for w in rows]})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def products_catalog(request):
+    from .maintenance import product_catalog
+    claims, allowed = access(request)
+    if not (claims.get(CLAIMS[2]) is True or claims.get("canManageFarmStock") is True):
+        raise PermissionDenied("Permissão de edição de AP ou gestão de estoque necessária.")
+    if not allowed.exists():
+        raise PermissionDenied("Nenhum projeto autorizado.")
+    # The defensivo registry is global, not project- or warehouse-specific.
+    return Response({"products": product_catalog()})

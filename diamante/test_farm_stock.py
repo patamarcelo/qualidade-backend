@@ -1,0 +1,142 @@
+"""Stock bridge integration tests. MongoDB is simulated; use an isolated PostgreSQL test DB."""
+from copy import deepcopy
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import uuid4
+
+from django.test import TransactionTestCase
+from django.utils import timezone
+
+from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmStockBalance, FarmStockMovement, FarmStockPending
+from diamante.farm_applicacoes.stock import post_manual, reverse_manual
+from rest_framework.exceptions import ValidationError
+from diamante.farm_applicacoes.stock_bridge import mutate_stock_application, pending_guard
+from diamante.farm_applicacoes.execution import Conflict
+
+
+class FakeMongo:
+    def __init__(self, doc):
+        self.doc = deepcopy(doc)
+        self.fail_after_write = False
+
+    def find_one(self, query):
+        return deepcopy(self.doc)
+
+    def replace_one(self, query, doc):
+        if query.get("updated_at") != self.doc["updated_at"]:
+            return SimpleNamespace(modified_count=0)
+        self.doc = deepcopy(doc)
+        if self.fail_after_write:
+            self.fail_after_write = False
+            raise RuntimeError("simulated lost response after Mongo write")
+        return SimpleNamespace(modified_count=1)
+
+
+class FarmStockBridgeTests(TransactionTestCase):
+    def setUp(self):
+        farm = Fazenda.objects.create(nome="Stock test", id_d=999001)
+        self.project = Projeto.objects.create(nome="Stock project", id_d=999001, fazenda=farm)
+        self.warehouse = FarmWarehouse.objects.create(projeto=self.project, name="Test", stock_enabled_at=timezone.now())
+        self.product = Defensivo.objects.create(produto="Test product", unidade_medida="l_ha",
+            formulacao="liquido", tipo="herbicida", id_farmbox=987654)
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "opening", "product_id": self.product.pk,
+            "quantity": "100", "operation_id": str(uuid4())}, "tester")
+        self.mongo = FakeMongo({"_id": "mock", "id": -123, "code": "AP-test", "status": "active",
+            "updated_at": timezone.localtime().isoformat(), "plantations": [], "input_movimentations": [],
+            "farm_execution_audit": [], "farm_schema_version": 2,
+            "inputs": [{"input": {"id": self.product.id_farmbox, "name": self.product.produto},
+                        "sought_quantity": 1000, "sought_quantity_unit": "l"}]})
+        self.query = {"id": -123, "plantations.0.plantation.farm_name": self.project.nome}
+
+    def balance(self):
+        return FarmStockBalance.objects.get(warehouse=self.warehouse, product=self.product).quantity
+
+    def payload(self, kind="removed", amount=30):
+        return {"action": "register_movement", "operation_id": str(uuid4()), "version": self.mongo.doc["updated_at"],
+                "kind": kind, "_validated_storage_id": -self.warehouse.pk,
+                "items": [{"input_id": self.product.id_farmbox, "value": amount}]}
+
+    def mutate(self, data):
+        return mutate_stock_application(self.mongo, self.query, self.mongo.find_one({}), data, "tester")
+
+    def test_withdraw_return_and_reverse(self):
+        first = self.payload()
+        self.mutate(first)
+        self.assertEqual(self.balance(), Decimal("70"))
+        self.mutate(first)
+        self.assertEqual(self.balance(), Decimal("70"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_exit").count(), 1)
+        self.mutate(self.payload("returned", 10))
+        self.assertEqual(self.balance(), Decimal("80"))
+        last = self.mongo.doc["input_movimentations"][-1]
+        self.mutate({"action": "delete_movement", "operation_id": str(uuid4()),
+                     "version": self.mongo.doc["updated_at"], "movement_id": last["id"], "confirm_delete": True})
+        self.assertEqual(self.balance(), Decimal("70"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_reverse_out").count(), 1)
+
+    def test_recover_after_mongo_write_before_sql_commit(self):
+        data = self.payload()
+        self.mongo.fail_after_write = True
+        with self.assertRaises(RuntimeError):
+            self.mutate(data)
+        self.assertEqual(self.balance(), Decimal("100"))
+        self.assertTrue(FarmStockPending.objects.filter(state="pending").exists())
+        with self.assertRaises(Conflict):
+            pending_guard(self.warehouse)
+        self.mutate(data)
+        self.assertEqual(self.balance(), Decimal("70"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_exit").count(), 1)
+        self.assertTrue(FarmStockPending.objects.filter(state="applied").exists())
+
+    def test_negative_stock_and_late_receipt(self):
+        data = self.payload(amount=110)
+        self.mutate(data)
+        self.mutate(data)
+        self.assertEqual(self.balance(), Decimal("-10"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_exit").count(), 1)
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "entry", "product_id": self.product.pk,
+            "quantity": "50", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("40"))
+
+    def test_first_withdrawal_without_balance(self):
+        FarmStockBalance.objects.filter(warehouse=self.warehouse, product=self.product).delete()
+        self.mutate(self.payload(amount=10))
+        self.assertEqual(self.balance(), Decimal("-10"))
+        self.assertEqual(FarmStockMovement.objects.get(kind="ap_exit").balance_after, Decimal("-10"))
+
+    def test_reverse_withdrawal_restores_stock(self):
+        self.mutate(self.payload())
+        last = self.mongo.doc["input_movimentations"][-1]
+        self.mutate({"action": "delete_movement", "operation_id": str(uuid4()),
+                     "version": self.mongo.doc["updated_at"], "movement_id": last["id"], "confirm_delete": True})
+        self.assertEqual(self.balance(), Decimal("100"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_reverse_in").count(), 1)
+
+    def test_manual_mode_no_physical_posting(self):
+        self.warehouse.stock_enabled_at = None
+        self.warehouse.save(update_fields=["stock_enabled_at"])
+        self.mutate(self.payload())
+        self.assertEqual(self.balance(), Decimal("100"))
+        self.assertEqual(len(self.mongo.doc["input_movimentations"]), 1)
+        self.assertFalse(FarmStockPending.objects.exists())
+
+
+    def test_reverse_opening_once_and_register_corrected_opening(self):
+        opening = FarmStockMovement.objects.get(kind="opening")
+        self.mutate(self.payload(amount=30))
+        reversal = reverse_manual(self.warehouse.pk, self.project.pk, opening.pk, uuid4(), "tester")
+        self.assertEqual(self.balance(), Decimal("-30"))
+        self.assertEqual(reversal.reverses_id, opening.pk)
+        self.assertEqual(reverse_manual(self.warehouse.pk, self.project.pk, opening.pk, uuid4(), "tester").pk, reversal.pk)
+        self.assertEqual(self.balance(), Decimal("-30"))
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "opening", "product_id": self.product.pk,
+            "quantity": "120", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("90"))
+        with self.assertRaises(ValidationError):
+            reverse_manual(self.warehouse.pk, self.project.pk,
+                FarmStockMovement.objects.get(kind="ap_exit").pk, uuid4(), "tester")
+
+    def test_manual_exit_without_stock(self):
+        post_manual(self.warehouse.pk, self.project.pk, {"kind": "exit", "product_id": self.product.pk,
+            "quantity": "120", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("-20"))

@@ -2,6 +2,12 @@
 from decimal import Decimal
 from .execution import decimal, fail
 
+def is_operation(product):
+    from unicodedata import normalize
+    value = normalize("NFKD", str(product.get("input_type_name") or ""))
+    return "".join(ch for ch in value if not __import__("unicodedata").combining(ch)).strip().casefold() == "operacao"
+
+
 def net_quantities(doc):
     totals = {}
     for m in doc.get("input_movimentations", []):
@@ -17,6 +23,8 @@ def summarize(doc, now):
     area = sum((decimal(p["applied_area"]) for p in doc["plantations"]), Decimal(0))
     movements = doc.get("input_movimentations", [])
     for item in doc.get("inputs", []) + doc.get("farm_removed_inputs", []):
+        if is_operation(item["input"]):
+            continue
         pid = item["input"]["id"]
         unit = item["sought_quantity_unit"]
         net = sum((v for (p, s, u), v in totals.items() if p == pid and u == unit), Decimal(0))
@@ -64,6 +72,8 @@ def register(doc, data, now, uid, entry):
             fail("Produto inválido ou repetido.")
         seen.add(pid)
         item = inputs[pid]
+        if is_operation(item["input"]):
+            fail("Itens de operação não possuem movimentação de estoque.")
         unit = item["sought_quantity_unit"]
         value = decimal(row.get("value"))
         if value <= 0 or value > Decimal("999999999") or value != value.quantize(Decimal("0.000001")):
