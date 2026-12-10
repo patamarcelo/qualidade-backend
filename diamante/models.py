@@ -2224,3 +2224,38 @@ class FarmWarehouse(models.Model):
 
     def __str__(self):
         return f"{self.projeto.nome} / {self.name}"
+
+
+class FarmStockBalance(models.Model):
+    warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
+    product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
+    unit = models.CharField(max_length=8)
+    quantity = models.DecimalField(max_digits=18, decimal_places=6, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["warehouse", "product"], name="farm_stock_wh_product"),
+            models.CheckConstraint(check=models.Q(quantity__gte=0), name="farm_stock_nonnegative"),
+        ]
+
+
+class FarmStockMovement(models.Model):
+    warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
+    product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
+    unit = models.CharField(max_length=8)
+    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo")])
+    quantity = models.DecimalField(max_digits=18, decimal_places=6)
+    balance_after = models.DecimalField(max_digits=18, decimal_places=6)
+    operation_id = models.UUIDField(unique=True)
+    actor_uid = models.CharField(max_length=128)
+    note = models.CharField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(check=models.Q(quantity__gt=0), name="farm_stock_move_positive"),
+            models.CheckConstraint(check=models.Q(balance_after__gte=0), name="farm_stock_move_nonnegative"),
+        ]
+        indexes = [models.Index(fields=["warehouse", "product", "-id"], name="farm_stock_move_lookup")]
