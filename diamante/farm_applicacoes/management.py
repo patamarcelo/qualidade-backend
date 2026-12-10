@@ -276,3 +276,17 @@ def warehouses(request, project_id):
     rows = FarmWarehouse.objects.filter(projeto_id=project_id).order_by("-is_default", "name")
     return Response({"warehouses": [{"id": -w.pk, "name": w.name,
         "active": w.active, "is_default": w.is_default} for w in rows]})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def products_catalog(request):
+    from .maintenance import product_catalog
+    claims, allowed = access(request)
+    if not (claims.get(CLAIMS[2]) is True or claims.get("canManageFarmStock") is True):
+        raise PermissionDenied("Permissão de edição de AP ou gestão de estoque necessária.")
+    if not allowed.exists():
+        raise PermissionDenied("Nenhum projeto autorizado.")
+    # The defensivo registry is global, not project- or warehouse-specific.
+    return Response({"products": product_catalog()})
