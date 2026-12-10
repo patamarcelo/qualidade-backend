@@ -7416,3 +7416,28 @@ class FarmStockMovementAdmin(FarmStockReadOnlyAdmin):
 class FarmStockPendingAdmin(FarmStockReadOnlyAdmin):
     list_display = ("operation_id", "warehouse", "application_code", "state", "created_at")
     list_filter = ("warehouse", "state")
+
+
+from diamante.models import ProtheusIntegrationEvent
+
+
+@admin.register(ProtheusIntegrationEvent)
+class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
+    list_display = ("received_at", "event_type", "document", "origin_branch", "item_count", "integration_errors", "status")
+    list_filter = ("event_type", "status", "received_at", "origin_branch")
+    search_fields = ("document", "origin_branch", "body_sha256")
+    date_hierarchy = "received_at"
+    readonly_fields = ("event_type", "received_at", "completed_at", "document", "origin_branch",
+                       "content_type", "body_sha256", "raw_body", "payload", "enriched_payload", "result", "status")
+    list_per_page = 50
+
+    @admin.display(description="Itens")
+    def item_count(self, obj):
+        if not isinstance(obj.payload, dict):
+            return 0
+        items = obj.payload.get("itens")
+        return len(items) if isinstance(items, list) else 0
+
+    @admin.display(description="Erros Protheus")
+    def integration_errors(self, obj):
+        return obj.result.get("erro_count", "—") if isinstance(obj.result, dict) else "—"
