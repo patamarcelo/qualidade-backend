@@ -9,6 +9,9 @@ from rest_framework.response import Response
 from diamante.models import FarmWarehouse, Defensivo, FarmStockBalance, FarmStockMovement
 from .services import UNITS
 from .management import authenticated_user, access
+from qualidade_project.mongo_api import conect_mongo_db
+from django.utils.dateparse import parse_datetime
+from django.utils import timezone
 
 INCOMING = {"opening", "entry", "adjustment_in"}
 OUTGOING = {"exit", "adjustment_out"}
@@ -29,7 +32,7 @@ def movement_data(m):
             "category": m.product.get_tipo_display(), "unit": m.unit, "kind": m.kind,
             "quantity": str(m.quantity), "balance_after": str(m.balance_after),
             "note": m.note, "actor_uid": m.actor_uid, "created_at": m.created_at.isoformat(),
-            "operation_id": str(m.operation_id)}
+            "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True}
 
 
 @transaction.atomic
@@ -48,8 +51,8 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
         raise ValidationError("Produto ou identificador da operação inválido.")
     n = quantity(data.get("quantity"))
     note = data.get("note", "")
-    if not isinstance(note, str) or len(note) > 2000 or not note.strip():
-        raise ValidationError("Informe uma justificativa de até 2000 caracteres.")
+    if not isinstance(note, str) or len(note) > 2000:
+        raise ValidationError("Observação deve ter até 2000 caracteres.")
     note = note.strip()
     old = FarmStockMovement.objects.filter(operation_id=op).select_related("product").first()
     if old:
@@ -89,6 +92,46 @@ def scope(request, project_id, warehouse_id):
     return actor, warehouse
 
 
+def application_history(warehouse):
+    """Operational AP history, not a posting in the physical ledger."""
+    storage = -warehouse.pk
+    project = warehouse.projeto.nome
+    query = {"farmApplicacoes": True, "plantations.0.plantation.farm_name": project,
+             "plantations": {"$not": {"$elemMatch": {"plantation.farm_name": {"$ne": project}}}},
+             "input_movimentations.storage_id": storage}
+    collection = conect_mongo_db()[0]
+    result = []
+    try:
+        docs = collection.find(query, {"_id": 0, "id": 1, "code": 1, "inputs.input": 1,
+                                       "farm_removed_inputs.input": 1, "input_movimentations": 1})
+        for doc in docs:
+            products = {row["input"]["id"]: row["input"] for row in
+                        doc.get("inputs", []) + doc.get("farm_removed_inputs", []) if row.get("input")}
+            for m in doc.get("input_movimentations", []):
+                if m.get("storage_id") != storage or m.get("kind") not in ("removed", "returned"):
+                    continue
+                p = products.get(m.get("input_id"), {})
+                result.append({"id": "ap:" + str(doc["id"]) + ":" + str(m["id"]),
+                    "product_id": None, "product": p.get("name") or str(m["input_id"]),
+                    "category": p.get("input_type_name") or "", "unit": m["unit"],
+                    "kind": "ap_exit" if m["kind"] == "removed" else "ap_return",
+                    "quantity": str(m["value"]), "balance_after": None,
+                    "note": "", "actor_uid": m.get("farm_uid"), "created_at": m["datetime"],
+                    "application": doc.get("code"), "source": "application", "affects_stock": False})
+    finally:
+        collection.database.client.close()
+    return result
+
+
+def history_sort_key(m):
+    dt = parse_datetime(m.get("created_at") or "")
+    if dt is None:
+        return 0
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt)
+    return dt.timestamp()
+
+
 @api_view(["GET", "POST"])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -106,10 +149,20 @@ def stock(request, project_id, warehouse_id):
             moves = moves.filter(product_id=int(request.query_params["product_id"]))
         except (TypeError, ValueError):
             raise ValidationError("Produto inválido.")
+    history = [movement_data(m) for m in moves[:200]]
+    history_error = False
+    if not request.query_params.get("product_id"):
+        try:
+            history.extend(application_history(warehouse))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Unable to load application movement history")
+            history_error = True
+    history.sort(key=history_sort_key, reverse=True)
     return Response({"warehouse": {"id": warehouse.pk, "name": warehouse.name, "active": warehouse.active},
         "balances": [{"product_id": b.product_id, "product": b.product.produto,
             "category": b.product.get_tipo_display(), "unit": b.unit, "quantity": str(b.quantity)} for b in balances],
-        "movements": [movement_data(m) for m in moves[:200]], "movement_limit": 200})
+        "movements": history[:200], "movement_limit": 200, "application_history_error": history_error})
 
 
 @api_view(["GET"])
