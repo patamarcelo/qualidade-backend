@@ -123,7 +123,8 @@ def application_history(warehouse):
                     "kind": "ap_exit" if m["kind"] == "removed" else "ap_return",
                     "quantity": str(m["value"]), "balance_after": None,
                     "note": "", "actor_uid": m.get("farm_uid"), "created_at": m["datetime"],
-                    "application": doc.get("code"), "source": "application", "affects_stock": False})
+                    "application": doc.get("code"), "source": "application", "affects_stock": False,
+                    "stock_status": "historical" if not warehouse.stock_enabled_at or history_sort_key({"created_at": m["datetime"]}) < warehouse.stock_enabled_at.timestamp() else "pending"})
     finally:
         collection.database.client.close()
     return result
@@ -189,7 +190,7 @@ def catalog(request, project_id, warehouse_id):
 @permission_classes([AllowAny])
 def activate(request, project_id, warehouse_id):
     actor, warehouse = scope(request, project_id, warehouse_id)
-    if request.data.get("confirm_inventory") is not True:
+    if not isinstance(request.data, dict) or request.data.get("confirm_inventory") is not True:
         raise ValidationError("Confirme que os saldos cadastrados correspondem ao estoque físico atual.")
     with transaction.atomic():
         warehouse = FarmWarehouse.objects.select_for_update().get(pk=warehouse.pk)
