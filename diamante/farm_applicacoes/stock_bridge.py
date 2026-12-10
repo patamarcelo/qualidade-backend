@@ -80,10 +80,8 @@ def check_balances(warehouse, entries):
             raise ValidationError("Unidade do saldo físico incompatível.")
         current = totals.get(pid, balance.quantity if balance else Decimal(0))
         current += -n if e["kind"] in ("ap_exit", "ap_reverse_out") else n
-        if current < 0:
-            raise ValidationError("Estoque físico insuficiente para a movimentação da AP (produto " + str(pid) + ").")
-        if current >= Decimal("1000000000000"):
-            raise ValidationError("Saldo físico acima do limite.")
+        if abs(current) >= Decimal("1000000000000"):
+            raise ValidationError("Saldo físico fora do limite permitido.")
         totals[pid] = current
 
 
