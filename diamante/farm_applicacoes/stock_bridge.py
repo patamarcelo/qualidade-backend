@@ -8,7 +8,7 @@ from uuid import UUID, uuid5
 from django.db import transaction
 from django.db.models import Q
 from rest_framework.exceptions import ValidationError, NotFound
-from diamante.models import FarmWarehouse, FarmStockPending, FarmStockBalance, FarmStockMovement, Defensivo
+from diamante.models import FarmWarehouse, FarmStockPending, FarmStockBalance, FarmStockMovement, Defensivo, Projeto
 from .services import UNITS
 from .execution import Conflict, change_document, application_summary
 from django.utils import timezone
@@ -58,7 +58,7 @@ def ledger_entries(warehouse, original, changed, action):
                             "movement_id": removed["id"]})
         elif warehouse.stock_enabled_at:
             # Historical unposted removals must not silently change the opening inventory.
-            raise ValidationError("Movimentação anterior ao controle físico. Regularize o estoque manualmente antes de corrigir o histórico.")
+            raise ValidationError("Movimentação anterior ao controle físico: exclusão bloqueada para preservar o inventário inicial. Utilize um ajuste de estoque se necessário.")
     return entries
 
 
@@ -100,10 +100,20 @@ def response(doc, repeat=False):
             "status": doc["status"], "updated_at": doc["updated_at"]}
 
 
+def lock_project(project_name):
+    return Projeto.objects.select_for_update().get(nome=project_name)
+
+
+def request_payload(data):
+    return {k: data[k] for k in ("action", "operation_id", "version", "kind", "items",
+            "confirm_excess", "_validated_storage_id", "movement_id", "confirm_delete", "_farm_actor") if k in data}
+
+
 def finish(collection, query, warehouse_id, op):
     conflict = False
     with transaction.atomic():
-        warehouse = FarmWarehouse.objects.select_for_update().get(pk=warehouse_id)
+        project = lock_project(query["plantations.0.plantation.farm_name"])
+        warehouse = FarmWarehouse.objects.select_for_update().get(pk=warehouse_id, projeto=project)
         intent = FarmStockPending.objects.select_for_update().get(operation_id=op, warehouse=warehouse)
         original = collection.find_one(query)
         if original is None:
@@ -150,7 +160,9 @@ def mutate_stock_application(collection, query, original, data, uid):
         raise ValidationError("Identificador da operação inválido.")
     previous = FarmStockPending.objects.filter(operation_id=op).first()
     if previous:
-        if previous.application_id != original["id"] or previous.actor_uid != uid or previous.payload["action"] != data["action"]:
+        if (previous.application_id != original["id"] or previous.actor_uid != uid or
+                {k: v for k, v in previous.payload.items() if k != "_farm_actor"} !=
+                {k: v for k, v in request_payload(data).items() if k != "_farm_actor"}):
             raise Conflict("Identificador de operação já utilizado.")
         return finish(collection, query, previous.warehouse_id, op)
     if audit_entry(original, op):
@@ -164,11 +176,16 @@ def mutate_stock_application(collection, query, original, data, uid):
         storage = movement["storage_id"]
     if type(storage) is not int or storage >= 0:
         raise ValidationError("Almoxarifado inválido.")
-    with transaction.atomic():
-        warehouse = FarmWarehouse.objects.select_for_update().filter(pk=-storage, projeto__nome=query["plantations.0.plantation.farm_name"]).first()
+    with transaction.atomic(durable=True):
+        project = lock_project(query["plantations.0.plantation.farm_name"])
+        warehouse = FarmWarehouse.objects.select_for_update().filter(pk=-storage, projeto=project).first()
         if warehouse is None:
             raise ValidationError("Almoxarifado não encontrado.")
         pending_guard(warehouse)
+        if FarmStockPending.objects.filter(warehouse__projeto=project, application_id=original["id"], state="pending").exists():
+            raise Conflict("A aplicação possui uma movimentação pendente. Recupere-a antes de alterar a AP.")
+        if not warehouse.active and data["action"] == "register_movement":
+            raise ValidationError("Almoxarifado inativo.")
         original = collection.find_one(query)
         if original is None:
             raise NotFound("Aplicação não encontrada.")
@@ -184,8 +201,7 @@ def mutate_stock_application(collection, query, original, data, uid):
             raise ValidationError("Almoxarifado inativo.")
         entries = ledger_entries(warehouse, original, changed, data["action"])
         check_balances(warehouse, entries)
-        payload = {k: data[k] for k in ("action", "operation_id", "version", "kind", "items",
-                   "confirm_excess", "_validated_storage_id", "movement_id", "confirm_delete", "_farm_actor") if k in data}
+        payload = request_payload(data)
         FarmStockPending.objects.create(operation_id=op, warehouse=warehouse, application_id=original["id"],
             application_code=original["code"], actor_uid=uid, expected_version=original["updated_at"],
             entries=entries, payload=payload)
