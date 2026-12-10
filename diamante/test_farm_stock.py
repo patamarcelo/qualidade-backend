@@ -2,7 +2,6 @@
 from copy import deepcopy
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import TransactionTestCase
@@ -33,26 +32,6 @@ class FakeMongo:
         return SimpleNamespace(modified_count=1)
 
 
-def simulate_change(original, data, uid, now):
-    doc = deepcopy(original)
-    entry = {"operation_id": data["operation_id"], "uid": uid, "action": data["action"]}
-    if data["action"] == "register_movement":
-        seq = doc.get("farm_movement_sequence", 0) + 1
-        m = {"id": doc["id"] * 1000000 - seq, "input_id": data["items"][0]["input_id"],
-             "storage_id": data["_validated_storage_id"], "unit": "l",
-             "value": float(data["items"][0]["value"]), "kind": data["kind"]}
-        doc["input_movimentations"].append(m)
-        doc["farm_movement_sequence"] = seq
-        entry["movement_ids"] = [m["id"]]
-    else:
-        m = next(m for m in doc["input_movimentations"] if m["id"] == data["movement_id"])
-        doc["input_movimentations"].remove(m)
-        entry["deleted_movement"] = m
-    doc["farm_execution_audit"].append(entry)
-    doc["updated_at"] = now
-    return doc
-
-
 class FarmStockBridgeTests(TransactionTestCase):
     def setUp(self):
         farm = Fazenda.objects.create(nome="Stock test", id_d=999001)
@@ -64,7 +43,9 @@ class FarmStockBridgeTests(TransactionTestCase):
             "quantity": "100", "operation_id": str(uuid4())}, "tester")
         self.mongo = FakeMongo({"_id": "mock", "id": -123, "code": "AP-test", "status": "active",
             "updated_at": timezone.localtime().isoformat(), "plantations": [], "input_movimentations": [],
-            "farm_execution_audit": []})
+            "farm_execution_audit": [], "farm_schema_version": 2,
+            "inputs": [{"input": {"id": self.product.id_farmbox, "name": self.product.produto},
+                        "sought_quantity": 1000, "sought_quantity_unit": "l"}]})
         self.query = {"id": -123, "plantations.0.plantation.farm_name": self.project.nome}
 
     def balance(self):
@@ -76,8 +57,7 @@ class FarmStockBridgeTests(TransactionTestCase):
                 "items": [{"input_id": self.product.id_farmbox, "value": amount}]}
 
     def mutate(self, data):
-        with patch("diamante.farm_applicacoes.stock_bridge.change_document", side_effect=simulate_change):
-            return mutate_stock_application(self.mongo, self.query, self.mongo.find_one({}), data, "tester")
+        return mutate_stock_application(self.mongo, self.query, self.mongo.find_one({}), data, "tester")
 
     def test_withdraw_return_and_reverse(self):
         first = self.payload()
@@ -114,6 +94,14 @@ class FarmStockBridgeTests(TransactionTestCase):
         self.assertEqual(self.balance(), Decimal("100"))
         self.assertFalse(self.mongo.doc["input_movimentations"])
         self.assertFalse(FarmStockPending.objects.exists())
+
+    def test_reverse_withdrawal_restores_stock(self):
+        self.mutate(self.payload())
+        last = self.mongo.doc["input_movimentations"][-1]
+        self.mutate({"action": "delete_movement", "operation_id": str(uuid4()),
+                     "version": self.mongo.doc["updated_at"], "movement_id": last["id"], "confirm_delete": True})
+        self.assertEqual(self.balance(), Decimal("100"))
+        self.assertEqual(FarmStockMovement.objects.filter(kind="ap_reverse_in").count(), 1)
 
     def test_manual_mode_no_physical_posting(self):
         self.warehouse.stock_enabled_at = None
