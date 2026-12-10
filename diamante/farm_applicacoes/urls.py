@@ -3,6 +3,7 @@ from . import management, stock
 
 urlpatterns = [
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/", stock.stock),
+    path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/movements/<int:movement_id>/reverse/", stock.reverse),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/activate/", stock.activate),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/recover/", stock.recover),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/catalog/", stock.catalog),
