@@ -7373,3 +7373,14 @@ class FarmboxPlantioSyncStateAdmin(admin.ModelAdmin):
         "last_total_received",
         "last_result",
     )
+
+
+from diamante.models import FarmWarehouse
+
+@admin.register(FarmWarehouse)
+class FarmWarehouseAdmin(admin.ModelAdmin):
+    list_display = ("name", "projeto", "active", "is_default", "filial", "armazem")
+    list_filter = ("active", "is_default", "projeto")
+    search_fields = ("name", "projeto__nome")
+    def has_delete_permission(self, request, obj=None):
+        return False
