@@ -7421,22 +7421,75 @@ class FarmStockPendingAdmin(FarmStockReadOnlyAdmin):
 from diamante.models import ProtheusIntegrationEvent
 
 
+class ProtheusDestinationFilter(admin.SimpleListFilter):
+    title = "Destino"
+    parameter_name = "destination"
+
+    def lookups(self, request, model_admin):
+        return (("ouro_branco", "Ouro Branco — 0206 / 06"),)
+
+    def queryset(self, request, queryset):
+        if self.value() == "ouro_branco":
+            return queryset.filter(payload__itens__contains=[
+                {"filial_destino": "0206", "armazem_destino": "06"}
+            ])
+        return queryset
+
+
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
-    list_display = ("received_at", "event_type", "document", "origin_branch", "item_count", "integration_errors", "status")
-    list_filter = ("event_type", "status", "received_at", "origin_branch")
-    search_fields = ("document", "origin_branch", "body_sha256")
+    list_display = ("received_at", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status")
+    list_filter = (ProtheusDestinationFilter, "event_type", "status", "received_at", "origin_branch")
+    search_fields = ("document", "origin_branch", "body_sha256", "payload__icontains")
     date_hierarchy = "received_at"
     readonly_fields = ("event_type", "received_at", "completed_at", "document", "origin_branch",
-                       "content_type", "body_sha256", "raw_body", "payload", "enriched_payload", "result", "status")
+                       "content_type", "body_sha256", "raw_body", "payload_tree", "enriched_tree", "result_tree", "status")
+    fieldsets = (
+        ("Identificação", {"fields": ("event_type", "received_at", "completed_at", "document", "origin_branch", "status")}),
+        ("Payload recebido — antes das verificações", {"fields": ("payload_tree",)}),
+        ("Payload enriquecido — inclui sucessos e falhas", {"fields": ("enriched_tree",)}),
+        ("Resultado do processamento", {"fields": ("result_tree",)}),
+        ("Corpo bruto original", {"fields": ("content_type", "body_sha256", "raw_body"), "classes": ("collapse",)}),
+    )
     list_per_page = 50
+
+    @property
+    def media(self):
+        return super().media + JSONEditorWidget().media
+
+    def _json_tree(self, name, value):
+        import json
+        # Render through the existing widget, but never interpolate untrusted HTML
+        # delimiters from fiscal payloads into its inline initialization script.
+        encoded = json.dumps(value, ensure_ascii=True).replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+        widget = JSONEditorWidget(width="100%", height="50vh", mode="view")
+        return widget.render(name, encoded, attrs={"id": "id_" + name})
+
+    @admin.display(description="JSON recebido")
+    def payload_tree(self, obj):
+        return self._json_tree("received_payload", obj.payload)
+
+    @admin.display(description="JSON enriquecido")
+    def enriched_tree(self, obj):
+        return self._json_tree("enriched_payload", obj.enriched_payload)
+
+    @admin.display(description="JSON do resultado")
+    def result_tree(self, obj):
+        return self._json_tree("processing_result", obj.result)
+
+    def _items(self, obj):
+        items = obj.payload.get("itens") if isinstance(obj.payload, dict) else None
+        return items if isinstance(items, list) else []
+
+    @admin.display(description="Filial / armazém destino")
+    def destinations(self, obj):
+        pairs = {str(item.get("filial_destino") or "—") + " / " + str(item.get("armazem_destino") or "—")
+                 for item in self._items(obj) if isinstance(item, dict)}
+        return ", ".join(sorted(pairs)) or "—"
 
     @admin.display(description="Itens")
     def item_count(self, obj):
-        if not isinstance(obj.payload, dict):
-            return 0
-        items = obj.payload.get("itens")
-        return len(items) if isinstance(items, list) else 0
+        return len(self._items(obj))
 
     @admin.display(description="Erros Protheus")
     def integration_errors(self, obj):
