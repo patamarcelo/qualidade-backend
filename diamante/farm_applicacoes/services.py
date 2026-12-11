@@ -45,7 +45,7 @@ def manager_snapshot(pk):
 
 def default_storage_id(project_id):
     from diamante.models import FarmWarehouse
-    pk = FarmWarehouse.objects.filter(projeto_id=project_id, active=True, is_default=True).values_list('pk', flat=True).first()
+    pk = FarmWarehouse.objects.filter(project_links__projeto_id=project_id, project_links__active=True, project_links__is_default=True, active=True).values_list('pk', flat=True).first()
     return -pk if pk is not None else None
 
 
