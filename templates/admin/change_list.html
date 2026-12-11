@@ -139,6 +139,10 @@ $(function () {
   $('#result_list').DataTable(
    {
       "paging": false,
+      {% if opts.app_label == "diamante" and opts.model_name == "protheusintegrationevent" %}
+      // Keep the chronological order supplied by Django on initial load.
+      "order": [],
+      {% endif %}
 //       "lengthChange": false,
 //       "searching": false,
 //       "ordering": true,
