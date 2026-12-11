@@ -16,6 +16,9 @@ def migrate_ownership(apps, schema_editor):
         Link.objects.using(db).create(warehouse_id=w.pk, projeto_id=w.projeto_id, is_default=w.is_default)
         Movement.objects.using(db).filter(warehouse_id=w.pk).update(projeto_id=w.projeto_id)
         Pending.objects.using(db).filter(warehouse_id=w.pk).update(projeto_id=w.projeto_id)
+    # Flush deferred FK checks before altering the updated tables in PostgreSQL.
+    if schema_editor.connection.vendor == "postgresql":
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class Migration(migrations.Migration):
