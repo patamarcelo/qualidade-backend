@@ -7398,11 +7398,24 @@ class WarehouseProjectFormSet(BaseInlineFormSet):
                 raise WarehouseValidationError("Almoxarifado inativo não pode ser padrão.")
 
 
-class WarehouseProjectInline(admin.TabularInline):
+class WarehouseProjectInline(admin.StackedInline):
     model = FarmWarehouseProject
     formset = WarehouseProjectFormSet
+    verbose_name = "Vínculo com projeto"
+    verbose_name_plural = "Projetos vinculados"
+    fields = ("projeto", "is_default", "active")
     extra = 0
     can_delete = False
+
+    def get_formset(self, request, obj=None, **kwargs):
+        formset = super().get_formset(request, obj, **kwargs)
+        fields = formset.form.base_fields
+        fields["projeto"].label = "Projeto"
+        fields["is_default"].label = "Almoxarifado padrão do projeto"
+        fields["active"].label = "Vínculo ativo"
+        if obj and obj.fazenda_id:
+            fields["projeto"].queryset = fields["projeto"].queryset.filter(fazenda_id=obj.fazenda_id)
+        return formset
 
 
 @admin.register(FarmWarehouse)
