@@ -44,7 +44,7 @@ def linked_warehouse(warehouse_id, project_id, *, lock=False, active=False):
 
 
 def balance_queryset(warehouse):
-    return FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product", "projeto").annotate(
+    return FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").select_related("product").annotate(
         has_opening=Exists(FarmStockMovement.objects.filter(warehouse=warehouse, product_id=OuterRef("product_id"), kind="opening", reversal__isnull=True)))
 
 
@@ -138,7 +138,7 @@ def application_history(warehouse):
              "input_movimentations.storage_id": storage}
     collection = conect_mongo_db()[0]
     result = []
-    posted = set(FarmStockMovement.objects.filter(warehouse=warehouse, kind__in=("ap_exit", "ap_return")).values_list("ap_movement_id", flat=True))
+    posted = set(FarmStockMovement.objects.filter(warehouse=warehouse, kind__in=("ap_exit", "ap_return")).values_list("application_id", "ap_movement_id"))
     try:
         docs = collection.find(query, {"_id": 0, "id": 1, "code": 1, "inputs.input": 1,
                                        "farm_removed_inputs.input": 1, "input_movimentations": 1, "plantations.plantation.farm_name": 1})
@@ -152,7 +152,7 @@ def application_history(warehouse):
             for m in doc.get("input_movimentations", []):
                 if m.get("storage_id") != storage or m.get("kind") not in ("removed", "returned"):
                     continue
-                if m["id"] in posted:
+                if (doc["id"], m["id"]) in posted:
                     continue
                 p = products.get(m.get("input_id"), {})
                 if is_operation(p):
@@ -210,7 +210,10 @@ def stock(request, project_id, warehouse_id):
     allowed_ids = set(allowed.values_list("pk", flat=True))
     for item in history:
         if item.get("project_id") is not None and item["project_id"] not in allowed_ids:
-            for key in ("application", "project", "project_id", "actor_uid", "ap_movement_id", "note"):
+            if item["source"] == "application":
+                from hashlib import sha256
+                item["id"] = "restricted:" + sha256(item["id"].encode()).hexdigest()
+            for key in ("application", "project", "project_id", "actor_uid", "ap_movement_id", "note", "operation_id"):
                 item[key] = None
             item["can_delete"] = False
             item["restricted_project"] = True
@@ -244,7 +247,9 @@ def activate(request, project_id, warehouse_id):
     if not isinstance(request.data, dict) or request.data.get("confirm_inventory") is not True:
         raise ValidationError("Confirme que os saldos cadastrados correspondem ao estoque físico atual.")
     with transaction.atomic():
-        warehouse = FarmWarehouse.objects.select_for_update().get(pk=warehouse.pk)
+        warehouse = linked_warehouse(warehouse.pk, project_id, lock=True, active=True)
+        if warehouse is None:
+            raise NotFound("Almoxarifado ativo não encontrado.")
         pending_guard(warehouse)
         if not warehouse.active:
             raise ValidationError("Almoxarifado inativo.")
