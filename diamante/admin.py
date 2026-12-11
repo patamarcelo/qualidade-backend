@@ -7426,11 +7426,27 @@ class FarmWarehouseAdmin(admin.ModelAdmin):
     list_display = ("name", "fazenda", "active", "filial", "armazem", "stock_enabled_at")
     readonly_fields = ("stock_enabled_at",)
     list_filter = ("active", "fazenda")
-    search_fields = ("name", "fazenda__nome")
+    search_fields = ("name", "fazenda__nome", "filial", "armazem")
     inlines = [WarehouseProjectInline]
 
     def get_readonly_fields(self, request, obj=None):
         return (*self.readonly_fields, "fazenda") if obj else self.readonly_fields
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(FarmWarehouseProject)
+class FarmWarehouseProjectAdmin(admin.ModelAdmin):
+    list_display = ("projeto", "warehouse", "is_default", "active", "created_at")
+    list_filter = ("active", "is_default", "warehouse__fazenda")
+    search_fields = ("projeto__nome", "warehouse__name", "warehouse__filial", "warehouse__armazem")
+    list_select_related = ("projeto", "warehouse", "warehouse__fazenda")
+    readonly_fields = ("created_at",)
+
+    def get_readonly_fields(self, request, obj=None):
+        # Do not repoint a historical link; deactivate it and create another.
+        return (*self.readonly_fields, "warehouse", "projeto") if obj else self.readonly_fields
 
     def has_delete_permission(self, request, obj=None):
         return False
