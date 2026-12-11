@@ -2207,10 +2207,10 @@ class FarmboxPlantioSyncState(Base):
         return f"{self.safra} - {self.last_sync_at or 'Nunca sincronizado'}"
 
 class FarmWarehouse(models.Model):
-    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT, related_name="farm_warehouses")
+    fazenda = models.ForeignKey(Fazenda, on_delete=models.PROTECT, related_name="farm_warehouses")
+    projetos = models.ManyToManyField(Projeto, through="FarmWarehouseProject", related_name="farm_warehouses")
     name = models.CharField(max_length=120)
     active = models.BooleanField(default=True)
-    is_default = models.BooleanField(default=False)
     filial = models.CharField(max_length=20, blank=True, default="")
     armazem = models.CharField(max_length=20, blank=True, default="")
     stock_enabled_at = models.DateTimeField(null=True, blank=True)
@@ -2218,13 +2218,35 @@ class FarmWarehouse(models.Model):
     class Meta:
         ordering = ["name"]
         constraints = [
-            models.UniqueConstraint(fields=["projeto", "name"], name="farm_wh_project_name"),
-            models.UniqueConstraint(fields=["projeto"], condition=models.Q(is_default=True), name="farm_wh_one_default"),
-            models.CheckConstraint(check=models.Q(is_default=False) | models.Q(active=True), name="farm_wh_default_active"),
+            models.UniqueConstraint(fields=["fazenda", "name"], name="farm_wh_farm_name"),
+            models.UniqueConstraint(fields=["filial", "armazem"], condition=~models.Q(filial="") & ~models.Q(armazem=""), name="farm_wh_erp_destination"),
         ]
 
     def __str__(self):
-        return f"{self.projeto.nome} / {self.name}"
+        return f"{self.fazenda.nome} / {self.name}"
+
+
+class FarmWarehouseProject(models.Model):
+    warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT, related_name="project_links")
+    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT)
+    is_default = models.BooleanField(default=False)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["warehouse", "projeto"], name="farm_wh_project_link"),
+            models.UniqueConstraint(fields=["projeto"], condition=models.Q(is_default=True), name="farm_wh_link_one_default"),
+            models.CheckConstraint(check=models.Q(is_default=False) | models.Q(active=True), name="farm_wh_link_default_active"),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.warehouse_id and self.projeto_id:
+            if self.warehouse.fazenda_id != self.projeto.fazenda_id:
+                raise ValidationError("Projeto e almoxarifado devem pertencer à mesma fazenda.")
+            if self.is_default and not self.warehouse.active:
+                raise ValidationError("Almoxarifado padrão deve estar ativo.")
 
 
 class FarmStockBalance(models.Model):
@@ -2241,6 +2263,7 @@ class FarmStockBalance(models.Model):
 
 
 class FarmStockMovement(models.Model):
+    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT, null=True, blank=True)
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
     unit = models.CharField(max_length=8)
@@ -2267,6 +2290,7 @@ class FarmStockMovement(models.Model):
 class FarmStockPending(models.Model):
     """Durable intent; blocks stock writes until the Mongo outcome is resolved."""
     operation_id = models.UUIDField(primary_key=True, serialize=False)
+    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT)
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     application_id = models.BigIntegerField()
     application_code = models.CharField(max_length=80)

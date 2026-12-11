@@ -7377,12 +7377,45 @@ class FarmboxPlantioSyncStateAdmin(admin.ModelAdmin):
 
 from diamante.models import FarmWarehouse, FarmStockBalance, FarmStockMovement, FarmStockPending
 
+from diamante.models import FarmWarehouseProject
+from django.forms.models import BaseInlineFormSet
+from django.core.exceptions import ValidationError as WarehouseValidationError
+
+
+class WarehouseProjectFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        if any(self.errors):
+            return
+        for form in self.forms:
+            data = form.cleaned_data
+            if not data:
+                continue
+            projeto = data.get("projeto")
+            if projeto and projeto.fazenda_id != self.instance.fazenda_id:
+                raise WarehouseValidationError("Vincule somente projetos da mesma fazenda.")
+            if data.get("is_default") and not self.instance.active:
+                raise WarehouseValidationError("Almoxarifado inativo não pode ser padrão.")
+
+
+class WarehouseProjectInline(admin.TabularInline):
+    model = FarmWarehouseProject
+    formset = WarehouseProjectFormSet
+    extra = 0
+    can_delete = False
+
+
 @admin.register(FarmWarehouse)
 class FarmWarehouseAdmin(admin.ModelAdmin):
-    list_display = ("name", "projeto", "active", "is_default", "filial", "armazem", "stock_enabled_at")
+    list_display = ("name", "fazenda", "active", "filial", "armazem", "stock_enabled_at")
     readonly_fields = ("stock_enabled_at",)
-    list_filter = ("active", "is_default", "projeto")
-    search_fields = ("name", "projeto__nome")
+    list_filter = ("active", "fazenda")
+    search_fields = ("name", "fazenda__nome")
+    inlines = [WarehouseProjectInline]
+
+    def get_readonly_fields(self, request, obj=None):
+        return (*self.readonly_fields, "fazenda") if obj else self.readonly_fields
+
     def has_delete_permission(self, request, obj=None):
         return False
 

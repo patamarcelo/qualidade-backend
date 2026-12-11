@@ -7,7 +7,7 @@ from uuid import uuid4
 from django.test import TransactionTestCase
 from django.utils import timezone
 
-from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmStockBalance, FarmStockMovement, FarmStockPending
+from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmWarehouseProject, FarmStockBalance, FarmStockMovement, FarmStockPending
 from diamante.farm_applicacoes.stock import post_manual, reverse_manual
 from rest_framework.exceptions import ValidationError
 from diamante.farm_applicacoes.stock_bridge import mutate_stock_application, pending_guard
@@ -36,7 +36,8 @@ class FarmStockBridgeTests(TransactionTestCase):
     def setUp(self):
         farm = Fazenda.objects.create(nome="Stock test", id_d=999001)
         self.project = Projeto.objects.create(nome="Stock project", id_d=999001, fazenda=farm)
-        self.warehouse = FarmWarehouse.objects.create(projeto=self.project, name="Test", stock_enabled_at=timezone.now())
+        self.warehouse = FarmWarehouse.objects.create(fazenda=farm, name="Test", stock_enabled_at=timezone.now())
+        FarmWarehouseProject.objects.create(warehouse=self.warehouse, projeto=self.project, is_default=True)
         self.product = Defensivo.objects.create(produto="Test product", unidade_medida="l_ha",
             formulacao="liquido", tipo="herbicida", id_farmbox=987654)
         post_manual(self.warehouse.pk, self.project.pk, {"kind": "opening", "product_id": self.product.pk,
@@ -175,3 +176,22 @@ class FarmStockBridgeTests(TransactionTestCase):
         self.assertEqual(self.balance(), Decimal("100"))
         self.assertFalse(self.mongo.doc["input_movimentations"])
         self.assertFalse(FarmStockPending.objects.exists())
+
+
+    def test_shared_warehouse_single_balance(self):
+        second = Projeto.objects.create(nome="Second stock project", id_d=999002, fazenda=self.project.fazenda)
+        FarmWarehouseProject.objects.create(warehouse=self.warehouse, projeto=second, is_default=True)
+        post_manual(self.warehouse.pk, second.pk, {"kind": "entry", "product_id": self.product.pk,
+            "quantity": "25", "operation_id": str(uuid4())}, "tester")
+        self.mutate(self.payload(amount=30))
+        self.assertEqual(self.balance(), Decimal("95"))
+        self.assertEqual(FarmStockMovement.objects.get(kind="entry").projeto_id, second.pk)
+        self.assertEqual(FarmStockMovement.objects.get(kind="ap_exit").projeto_id, self.project.pk)
+
+    def test_unlinked_project_cannot_post(self):
+        from rest_framework.exceptions import NotFound
+        second = Projeto.objects.create(nome="Unlinked stock project", id_d=999003, fazenda=self.project.fazenda)
+        with self.assertRaises(NotFound):
+            post_manual(self.warehouse.pk, second.pk, {"kind": "entry", "product_id": self.product.pk,
+                "quantity": "25", "operation_id": str(uuid4())}, "tester")
+        self.assertEqual(self.balance(), Decimal("100"))

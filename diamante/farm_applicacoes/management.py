@@ -220,7 +220,7 @@ def application_action(request, project_id, application_id):
     if data.get("action") == "register_movement":
         from diamante.models import FarmWarehouse
         storage = data.get("storage_id")
-        if type(storage) is not int or storage >= 0 or not FarmWarehouse.objects.filter(pk=-storage, projeto=project, active=True).exists():
+        if type(storage) is not int or storage >= 0 or not FarmWarehouse.objects.filter(pk=-storage, fazenda_id=project.fazenda_id, project_links__projeto=project).exists():
             raise ValidationError("Almoxarifado inválido ou inativo.")
         data["_validated_storage_id"] = storage
     data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
@@ -233,7 +233,7 @@ def application_action(request, project_id, application_id):
     from .execution import Conflict
     with transaction.atomic():
         Projeto.objects.select_for_update().get(pk=project.pk)
-        if FarmStockPending.objects.filter(warehouse__projeto=project, application_id=app_id, state="pending").exists():
+        if FarmStockPending.objects.filter(projeto=project, application_id=app_id, state="pending").exists():
             raise Conflict("Recupere a movimentação de estoque pendente antes de alterar esta AP.")
         return Response(mutate_application(project.nome, app_id, data, actor.uid))
 
@@ -273,9 +273,12 @@ def warehouses(request, project_id):
     _, allowed = access(request)
     if not allowed.filter(pk=project_id).exists():
         raise NotFound("Projeto não encontrado.")
-    rows = FarmWarehouse.objects.filter(projeto_id=project_id).order_by("-is_default", "name")
-    return Response({"warehouses": [{"id": -w.pk, "name": w.name,
-        "active": w.active, "is_default": w.is_default} for w in rows]})
+    from diamante.models import FarmWarehouseProject
+    links = FarmWarehouseProject.objects.filter(projeto_id=project_id, active=True,
+        warehouse__fazenda_id=allowed.get(pk=project_id).fazenda_id).select_related("warehouse__fazenda").order_by("-is_default", "warehouse__name")
+    return Response({"warehouses": [{"id": -link.warehouse_id, "name": link.warehouse.name,
+        "active": link.warehouse.active, "is_default": link.is_default,
+        "farm": link.warehouse.fazenda.nome} for link in links]})
 
 
 @api_view(["GET"])
