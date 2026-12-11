@@ -189,6 +189,9 @@ class Projeto(Base):
     id_d = models.IntegerField("ID_D", unique=True)
     id_farmbox = models.IntegerField("ID FarmBox", unique=True, blank=True, null=True)
     storage_id_farmbox = models.IntegerField("Storage ID FarmBox", unique=True, blank=True, null=True)
+    protheus_enabled = models.BooleanField("Habilitar abertura de Pré-ST", default=False)
+    protheus_filial = models.CharField("Filial Protheus (Pré-ST)", max_length=4, blank=True, default="")
+    protheus_armazem = models.CharField("Armazém Protheus (Pré-ST)", max_length=2, blank=True, default="")
     fazenda = models.ForeignKey(Fazenda, on_delete=models.PROTECT)
     quantidade_area_produtiva = models.DecimalField(
         "Area Produtiva",

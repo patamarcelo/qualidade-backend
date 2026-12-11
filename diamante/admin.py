@@ -982,13 +982,16 @@ class ProjetoAdmin(admin.ModelAdmin):
         "quantidade_area_total",
         "get_map_centro_id",
         "storage_id_farmbox",
+        "protheus_enabled",
+        "protheus_filial",
+        "protheus_armazem",
         "farmbox_enabled",
         "farm_applicacoes_enabled",
     )
 
-    search_fields = ["fazenda__nome"]
+    search_fields = ["nome", "fazenda__nome", "protheus_filial", "protheus_armazem"]
 
-    list_filter = (("map_centro_id", admin.EmptyFieldListFilter),)
+    list_filter = ("protheus_enabled", ("map_centro_id", admin.EmptyFieldListFilter))
 
     def get_map_centro_id(self, obj):
         if obj.map_centro_id:

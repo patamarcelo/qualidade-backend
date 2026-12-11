@@ -8916,6 +8916,24 @@ class StViewSet(viewsets.ModelViewSet):
     #     return None  # Return None if the farm is not found
     
     
+    @action(detail=False, methods=["get"], url_path="project-config")
+    def project_config(self, request):
+        from .pre_st_config import project_catalog, project_config
+        return Response([project_config(project) for project in project_catalog()])
+
+    @action(detail=False, methods=["get"], url_path="open-requirements")
+    def open_requirements(self, request):
+        from .pre_st_config import project_catalog, resolve_destination, current_requirements
+        catalog = project_catalog()
+        try:
+            route = resolve_destination(catalog, request.query_params.getlist("projeto"))
+            return Response(current_requirements(catalog, route))
+        except ValueError as exc:
+            return Response({"msg": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            logger.exception("Erro ao consultar necessidade geral da Pré-ST")
+            return Response({"msg": "Não foi possível consultar as aplicações em aberto."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
     @action(detail=True, methods=["patch"], url_path="pre-st-image")
     def pre_st_image(self, request, pk=None):
         st = self.get_object()
@@ -8954,6 +8972,23 @@ class StViewSet(viewsets.ModelViewSet):
                     "error": f"Error ao pegar os dados vindos do farm, Erro: {e}"  # General error message
                 }
                 return Response(response, status=status.HTTP_208_ALREADY_REPORTED)
+            # The browser is not authoritative for either destination or consolidated stock.
+            from .pre_st_config import project_catalog, resolve_destination, current_requirements
+            if not isinstance(req_data, dict):
+                return Response({"msg": "Dados da Pré-ST inválidos."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                catalog = project_catalog()
+                filial, armazem = resolve_destination(catalog, req_data.get("Projeto"))
+                req_data["fazendaDestino"] = filial
+                req_data["armazemDestino"] = armazem
+                req_data["produtosGeral"] = current_requirements(catalog, (filial, armazem))
+                if not req_data.get("Ap") or not req_data.get("produtos"):
+                    raise ValueError("Selecione as aplicações e os insumos da Pré-ST.")
+            except ValueError as exc:
+                return Response({"msg": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            except Exception:
+                logger.exception("Erro ao calcular necessidade geral antes da Pré-ST")
+                return Response({"msg": "Não foi possível calcular os insumos em aberto. Nenhuma Pré-ST foi enviada."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
             image_serializer = self.get_serializer(data={
                 "pre_st_image_url": request.data.get("pre_st_image_url", ""),
             })
@@ -9058,7 +9093,7 @@ class StViewSet(viewsets.ModelViewSet):
                 }
 
                 # send email function and logic
-                df = pd.DataFrame(produtos_geral)
+                df = pd.DataFrame(produtos_geral, columns=["inputId", "inputName", "inputType", "totalQuantityOpen"])
                 df_prest = pd.DataFrame(produtos)
 
                 # Keep only the desired columns and rename them
