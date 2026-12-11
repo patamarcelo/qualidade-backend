@@ -8978,10 +8978,11 @@ class StViewSet(viewsets.ModelViewSet):
                 return Response({"msg": "Dados da Pré-ST inválidos."}, status=status.HTTP_400_BAD_REQUEST)
             try:
                 catalog = project_catalog()
-                filial, armazem = resolve_destination(catalog, req_data.get("Projeto"))
+                route = resolve_destination(catalog, req_data.get("Projeto"))
+                _, filial, armazem = route
                 req_data["fazendaDestino"] = filial
                 req_data["armazemDestino"] = armazem
-                req_data["produtosGeral"] = current_requirements(catalog, (filial, armazem))
+                req_data["produtosGeral"] = current_requirements(catalog, route)
                 if not req_data.get("Ap") or not req_data.get("produtos"):
                     raise ValueError("Selecione as aplicações e os insumos da Pré-ST.")
             except ValueError as exc:

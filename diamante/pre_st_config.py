@@ -54,7 +54,7 @@ def destination(project):
     filial, armazem = project.protheus_filial.strip(), project.protheus_armazem.strip()
     if not re.fullmatch(r"[0-9]{4}", filial) or not re.fullmatch(r"[0-9]{2}", armazem):
         return None
-    return filial, armazem
+    return project.fazenda_id, filial, armazem
 
 
 def resolve_destination(catalog, names):
