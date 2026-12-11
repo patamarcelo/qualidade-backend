@@ -33,6 +33,7 @@ var app = new Vue({
 		selected: "",
 		viewAllVareidades: false,
 		excludeFarm: [],
+		selectedFazendas: [],
 
 		plantioRaw: plantio,
   		colheitaRaw: colheita,
@@ -165,20 +166,31 @@ var app = new Vue({
 		customUrl() {
 			return `/admin/diamante/plantiodetailplantio/?ciclo=${this.selectedCiclo}&safra=${this.selecredSafra.replace('/','_')}`;
 		},
+		fazendasDisponiveis() {
+			const grupos = new Map();
+			this.plantioRaw.forEach(d => {
+				const fazenda = d.talhao__fazenda__fazenda__nome;
+				if (!fazenda) return;
+				if (!grupos.has(fazenda)) grupos.set(fazenda, new Set());
+				grupos.get(fazenda).add(d.talhao__fazenda__nome);
+			});
+			return Array.from(grupos, ([nome, projetos]) => ({ nome, total: projetos.size }))
+				.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+		},
+		plantioPorFazenda() {
+			const fazendas = new Set(this.selectedFazendas);
+			const excluidos = new Set(this.excludeFarm);
+			return this.plantioRaw.filter(d =>
+				(!fazendas.size || fazendas.has(d.talhao__fazenda__fazenda__nome)) &&
+				!excluidos.has(d.talhao__fazenda__nome)
+			);
+		},
 		onlyFarmWhitoutVariedade() {
 			const names = this.plantioRaw.map(d => d.talhao__fazenda__nome);
 			return [...new Set(names)]; // todas as fazendas sempre disponíveis
 		},
 		onlyFarm() {
-			const onlyFarmSetS = this.plantio.map((data) => {
-				console.log(data);
-				const name =
-					data.talhao__fazenda__nome +
-					"|" +
-					data.variedade__cultura__cultura;
-				return name;
-			});
-			return [...new Set(onlyFarmSetS)];
+			return Object.keys(this.filteredArray);
 		},
 		titleAcomp() {
 			if (this.filteredCutulreDif) {
@@ -277,14 +289,7 @@ var app = new Vue({
 		// 	return newDict;
 		// },
 		filteredArray() {
-			// comece SEMPRE do raw
-			let base = this.plantioRaw;
-
-			// aplica exclusões sem mutar estado
-			if (this.excludeFarm.length > 0) {
-			const excl = new Set(this.excludeFarm);
-			base = base.filter(d => !excl.has(d.talhao__fazenda__nome));
-			}
+			let base = this.plantioPorFazenda;
 
 			// aplica filtro de variedade, se existir
 			if (this.filteredCutulreDif) {
@@ -320,13 +325,13 @@ var app = new Vue({
 		filteredArrayByVariedade() {
 			let filtPlantio = [];
 			if (this.filteredCutulreDif) {
-				filtPlantio = this.plantio.filter(
+				filtPlantio = this.plantioPorFazenda.filter(
 					(data) =>
 						data.variedade__variedade ===
 						this.filteredCutulreDif.trim()
 				);
 			} else {
-				filtPlantio = this.plantio;
+				filtPlantio = this.plantioPorFazenda;
 			}
 			const newDict = filtPlantio
 				.filter((data) =>
@@ -378,27 +383,17 @@ var app = new Vue({
 			return newDict;
 		},
 		newTotals() {
-			let newTotals = {};
-			for (const [key, value] of Object.entries(this.filteredArray)) {
-				if (!newTotals["saldoPlantio"]) {
-					newTotals["saldoPlantio"] = value.saldoPlantio;
-				} else {
-					newTotals["saldoPlantio"] += value.saldoPlantio;
-				}
-
-				if (!newTotals["areaTotal"]) {
-					newTotals["areaTotal"] = value.areaTotal;
-				} else {
-					newTotals["areaTotal"] += value.areaTotal;
-				}
-
-				if (!newTotals["areaPlantada"]) {
-					newTotals["areaPlantada"] = value.areaPlantada;
-				} else {
-					newTotals["areaPlantada"] += value.areaPlantada;
-				}
-			}
-			return newTotals;
+			return Object.values(this.filteredArray).reduce((total, row) => {
+				total.areaTotal += row.areaTotal;
+				total.areaPlantada += row.areaPlantada;
+				total.saldoPlantio += row.saldoPlantio;
+				return total;
+			}, { areaTotal: 0, areaPlantada: 0, saldoPlantio: 0 });
+		},
+		progressoTotal() {
+			return this.newTotals.areaTotal > 0
+				? this.newTotals.areaPlantada / this.newTotals.areaTotal * 100
+				: 0;
 		},
 		filterVariedadesDif() {
 			var filteVar =

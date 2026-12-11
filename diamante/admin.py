@@ -830,6 +830,7 @@ class PlantioDetailPlantioAdmin(admin.ModelAdmin):
             .exclude(variedade__isnull=True)
             .values(
                 "talhao__fazenda__nome",
+                "talhao__fazenda__fazenda__nome",
                 "variedade__cultura__cultura",
                 "variedade__variedade",
                 "finalizado_plantio",
@@ -7503,6 +7504,7 @@ class ProtheusDestinationFilter(admin.SimpleListFilter):
 
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
+    ordering = ("-received_at", "-pk")
     list_display = ("received_at", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status")
     list_filter = (ProtheusDestinationFilter, "event_type", "status", "received_at", "origin_branch")
     search_fields = ("document", "origin_branch", "body_sha256", "payload__icontains")
