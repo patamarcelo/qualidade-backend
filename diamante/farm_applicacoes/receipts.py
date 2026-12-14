@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError, NotFoun
 from rest_framework.response import Response
 from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse,
     FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo)
-from .management import authenticated_user, access, can_delete_application
+from .management import authenticated_user, access, can_admin_fiscal_receipts
 from .receipt_services import import_event, redirect_receipt, decimal_value
 from .stock import post_manual, linked_warehouse
 from .services import UNITS
@@ -18,7 +18,7 @@ from .services import UNITS
 def administrator(request):
     actor = authenticated_user(request)
     access(request, actor)
-    if not can_delete_application(actor) or (actor.custom_claims or {}).get("farmApplicacoesOnly") is True:
+    if not can_admin_fiscal_receipts(actor):
         raise PermissionDenied("Operação exclusiva do superadministrador.")
     return actor
 
@@ -57,9 +57,9 @@ def admin_receipts(request):
     document = request.query_params.get("document", "").strip()
     events = ProtheusIntegrationEvent.objects.filter(event_type="nf_received", status="completed")
     if document:
-        events = events.filter(document=document)
+        events = events.filter(document__regex=r"^0*" + document.lstrip("0") + r"$") if document.isascii() and document.isdigit() and document.strip("0") else events.filter(document=document)
     else:
-        events = events.none()
+        events = events.filter(stock_receipts__isnull=True)
     return Response({"receipts": [serialize(r, True) for r in queryset()[:200]],
         "events": [{"id": e.pk, "document": e.document, "origin": e.origin_branch,
                     "date": e.received_at.isoformat()} for e in events.order_by("-pk")[:50]],

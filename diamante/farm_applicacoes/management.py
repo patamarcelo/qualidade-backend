@@ -17,6 +17,14 @@ def can_delete_application(user):
     return user.uid == "FQWCzNnIteOofQDdodTR1W1ADSH3" and (user.custom_claims or {}).get("admin") is True
 
 
+def can_admin_fiscal_receipts(user):
+    # Independent fiscal administration; do not grant AP deletion.
+    claims = user.custom_claims or {}
+    return (claims.get("admin") is True and claims.get("canAccessFarmApplicacoes") is True
+            and claims.get("farmApplicacoesOnly") is not True
+            and (can_delete_application(user) or user.uid == "EL9jzYEVpXa0F4IGO3kCiG2slGU2"))
+
+
 def authenticated_user(request):
     header = request.headers.get("Authorization", "").split()
     if len(header) != 2 or header[0].lower() != "bearer":
@@ -56,7 +64,7 @@ def projects(request):
     permissions["canMoveFarmInputs"] = claims.get("canMoveFarmInputs") is True
     permissions["canManageFarmStock"] = claims.get("canManageFarmStock") is True
     permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
-    permissions["canAdminFiscalReceipts"] = can_delete_application(actor) and claims.get("farmApplicacoesOnly") is not True
+    permissions["canAdminFiscalReceipts"] = can_admin_fiscal_receipts(actor)
     permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
                      "projects": [{"id": p.pk, "name": p.nome, "farm": str(p.fazenda)} for p in allowed]})
