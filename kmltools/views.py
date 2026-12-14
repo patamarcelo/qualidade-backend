@@ -3198,6 +3198,19 @@ class StripeWebhookView(APIView):
 
                     bp.save(update_fields=["prepaid_credits", "plan", "updated_at"])
 
+                # Operational conversion metric only; existing credit flow is unchanged.
+                if obj.get("payment_status") == "paid" and metadata.get("conversion_job_id"):
+                    try:
+                        from .guest_checkout import _save as _record_conversion
+                        with transaction.atomic():
+                            conversion_job = KMLMergeJob.objects.select_for_update().filter(
+                                pk=metadata["conversion_job_id"], user=bp.user
+                            ).first()
+                            if conversion_job:
+                                _record_conversion(conversion_job, event="payment_confirmed")
+                    except Exception:
+                        logger.warning("Could not record account payment conversion", exc_info=True)
+
                 return HttpResponse(status=200)
 
             # SUBSCRIPTION
@@ -3473,6 +3486,25 @@ class CreatePrepaidCheckoutSessionView(APIView):
         success_url = f"{app_url}/?stripe=success&session_id={{CHECKOUT_SESSION_ID}}"
         cancel_url = f"{app_url}/?stripe=cancel"
 
+        # Optional correlation only: never change account payment eligibility.
+        from .guest_checkout import _save as _record_conversion
+        conversion_job = None
+        requested_job_id = request.data.get("job_id")
+        if requested_job_id:
+            try:
+                conversion_job = KMLMergeJob.objects.filter(
+                    pk=requested_job_id, user=request.user, status=KMLMergeJob.STATUS_SUCCESS
+                ).first()
+                if not conversion_job:
+                    anon_id = (request.headers.get("X-ANON-ID") or "").strip()
+                    if anon_id:
+                        conversion_job = KMLMergeJob.objects.filter(
+                            pk=requested_job_id, user__isnull=True, anon_id=anon_id,
+                            status=KMLMergeJob.STATUS_SUCCESS,
+                        ).first()
+            except (ValueError, ValidationError):
+                pass
+
         if not bp.stripe_customer_id:
             customer = stripe.Customer.create(
                 email=request.user.email,
@@ -3494,8 +3526,16 @@ class CreatePrepaidCheckoutSessionView(APIView):
                 "pack": pack,                  # ✅ single | pack_5
                 "firebase_uid": bp.firebase_uid,
                 "django_user_id": str(request.user.id),
+                **({"conversion_job_id": str(conversion_job.pk)} if conversion_job else {}),
             },
         )
+        if conversion_job:
+            try:
+                with transaction.atomic():
+                    locked_job = KMLMergeJob.objects.select_for_update().get(pk=conversion_job.pk)
+                    _record_conversion(locked_job, event="checkout_created")
+            except Exception:
+                logger.warning("Could not record account checkout conversion", exc_info=True)
 
         return Response({"checkout_url": session["url"], "session_id": session["id"]}, status=status.HTTP_200_OK)
 
