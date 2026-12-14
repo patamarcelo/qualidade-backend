@@ -183,6 +183,7 @@ class GuestCheckoutView(APIView):
             with transaction.atomic():
                 job = _owned_job(request, job_id, guest_only=True)
                 state = _state(job)
+                _save(job, event="single_clicked")
                 old_id = state.get("session_id")
                 if state.get("paid_at") and old_id:
                     return Response({"checkout_url": _return_url(job.pk, old_id)})
