@@ -3,7 +3,7 @@ from decimal import Decimal, InvalidOperation
 import re
 import unicodedata
 
-from .models import Projeto
+from .models import EmailAberturaST, Projeto
 
 
 def normalize(value):
@@ -46,6 +46,21 @@ def resolve_project(catalog, name, farmbox_id=None):
         return exact[0]
     aliases = [p for p in catalog if project_alias(p.nome) == project_alias(name)]
     return aliases[0] if len(aliases) == 1 else None
+
+
+def pre_st_email_recipients(catalog, names):
+    """Select active opening-notification recipients by actual project IDs."""
+    selected = [resolve_project(catalog, name) for name in names]
+    if any(project is None for project in selected):
+        raise ValueError("Projeto não identificado para os e-mails da Pré-ST.")
+    project_ids = {project.pk for project in selected}
+    return list(
+        EmailAberturaST.objects.filter(
+            ativo=True,
+            atividade__tipo="Abertura St",
+            projetos__pk__in=project_ids,
+        ).order_by("email").values_list("email", flat=True).distinct()
+    )
 
 
 def destination(project):
