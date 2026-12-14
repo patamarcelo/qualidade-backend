@@ -57,7 +57,7 @@ from .utils import (
     get_miliseconds,
     Spinner,
     is_older_than_7_days,
-    get_emails_por_projeto, finalizar_parcelas_encerradas, 
+    finalizar_parcelas_encerradas, 
     get_color_for_date
 )
 
@@ -8973,7 +8973,7 @@ class StViewSet(viewsets.ModelViewSet):
                 }
                 return Response(response, status=status.HTTP_208_ALREADY_REPORTED)
             # The browser is not authoritative for either destination or consolidated stock.
-            from .pre_st_config import project_catalog, resolve_destination, current_requirements
+            from .pre_st_config import project_catalog, resolve_destination, current_requirements, pre_st_email_recipients
             if not isinstance(req_data, dict):
                 return Response({"msg": "Dados da Pré-ST inválidos."}, status=status.HTTP_400_BAD_REQUEST)
             try:
@@ -9004,7 +9004,9 @@ class StViewSet(viewsets.ModelViewSet):
                 projetos = req_data.get("Projeto")
                 if projetos:
                     if generate_pre_st:
-                        list_emails = get_emails_por_projeto(projetos[0])
+                        list_emails = pre_st_email_recipients(catalog, projetos)
+                        if not list_emails:
+                            logger.warning("Nenhum destinatário ativo de Abertura St para os projetos %s", projetos)
                     else:
                         list_emails = ["mtpata@icloud.com"]
                 print('\n')
