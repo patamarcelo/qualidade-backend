@@ -7554,6 +7554,89 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
                  for item in self._items(obj) if isinstance(item, dict)}
         return ", ".join(sorted(pairs)) or "—"
 
+    @staticmethod
+    def _destination_key(filial, armazem):
+        filial = str(filial or "").strip()
+        armazem = str(armazem or "").strip()
+        if not filial or not armazem:
+            return None
+        return (
+            filial.zfill(4) if filial.isascii() and filial.isdigit() else filial,
+            armazem.zfill(2) if armazem.isascii() and armazem.isdigit() else armazem,
+        )
+
+    def _destination_catalog(self):
+        # These are current mappings, not a historical snapshot of the NF.
+        # A destination can serve several projects, so never pick just one.
+        catalog = defaultdict(lambda: defaultdict(lambda: {"projects": set(), "warehouses": set()}))
+
+        for filial, armazem, fazenda, projeto in Projeto.objects.exclude(
+            protheus_filial=""
+        ).exclude(protheus_armazem="").values_list(
+            "protheus_filial", "protheus_armazem", "fazenda__nome", "nome"
+        ):
+            key = self._destination_key(filial, armazem)
+            if key:
+                catalog[key][fazenda]["projects"].add(projeto)
+
+        for filial, armazem, fazenda, name, active, projeto, link_active in (
+            FarmWarehouse.objects.exclude(filial="").exclude(armazem="").values_list(
+                "filial", "armazem", "fazenda__nome", "name", "active",
+                "project_links__projeto__nome", "project_links__active",
+            )
+        ):
+            key = self._destination_key(filial, armazem)
+            if not key:
+                continue
+            entry = catalog[key][fazenda]
+            entry["warehouses"].add(name if active else f"{name} (inativo)")
+            if active and link_active and projeto:
+                entry["projects"].add(projeto)
+        return catalog
+
+    def get_list_display(self, request):
+        # The closure is local to this changelist; do not cache DB mappings on
+        # the shared ModelAdmin instance or execute queries for every event.
+        catalog = None
+
+        @admin.display(description="Fazenda / projeto / almoxarifado")
+        def destination_names(obj):
+            nonlocal catalog
+            if catalog is None:
+                catalog = self._destination_catalog()
+            return self._destination_names(obj, catalog)
+
+        columns = list(super().get_list_display(request))
+        columns.insert(columns.index("destinations") + 1, destination_names)
+        return tuple(columns)
+
+    def _destination_names(self, obj, catalog):
+        items = [item for item in self._items(obj) if isinstance(item, dict)]
+        keys = {self._destination_key(item.get("filial_destino"), item.get("armazem_destino"))
+                for item in items}
+        if not keys or keys == {None}:
+            return "—"
+
+        labels = []
+        for key in sorted(keys - {None}):
+            groups = catalog.get(key)
+            names = []
+            if groups:
+                for fazenda, entry in sorted(groups.items()):
+                    parts = [fazenda]
+                    if entry["projects"]:
+                        parts.append("Projetos: " + ", ".join(sorted(entry["projects"])))
+                    if entry["warehouses"]:
+                        parts.append("Almox.: " + ", ".join(sorted(entry["warehouses"])))
+                    names.append(" — ".join(parts))
+            label = " | ".join(names) or "Sem mapeamento"
+            if len(keys) > 1:
+                label = f"{key[0]} / {key[1]}: {label}"
+            labels.append(label)
+        if None in keys:
+            labels.append("Destino incompleto")
+        return "; ".join(labels)
+
     @admin.display(description="Itens")
     def item_count(self, obj):
         return len(self._items(obj))
