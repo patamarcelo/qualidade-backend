@@ -3492,6 +3492,7 @@ class CreatePrepaidCheckoutSessionView(APIView):
         requested_job_id = request.data.get("job_id")
         if requested_job_id:
             try:
+                requested_job_id = uuid.UUID(str(requested_job_id))
                 conversion_job = KMLMergeJob.objects.filter(
                     pk=requested_job_id, user=request.user, status=KMLMergeJob.STATUS_SUCCESS
                 ).first()
