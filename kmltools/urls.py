@@ -57,3 +57,13 @@ urlpatterns += [
     path("public-stats/", PublicKMLStatsView.as_view(), name="public-kml-stats"),
 ]
 
+
+# Guest purchases and first-party conversion metrics, scoped to kmltools.
+from .guest_checkout import ConversionEventView, GuestCheckoutView, GuestPaymentView, GuestFileView
+
+urlpatterns += [
+    path("billing/guest-checkout/<uuid:job_id>/", GuestCheckoutView.as_view(), name="kml-guest-checkout"),
+    path("billing/guest-payment/<uuid:job_id>/", GuestPaymentView.as_view(), name="kml-guest-payment"),
+    path("billing/guest-file/<str:token>/", GuestFileView.as_view(), name="kml-guest-file"),
+    path("conversion/<uuid:job_id>/", ConversionEventView.as_view(), name="kml-conversion"),
+]
