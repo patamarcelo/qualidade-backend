@@ -7505,7 +7505,7 @@ class ProtheusDestinationFilter(admin.SimpleListFilter):
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
     ordering = ("-received_at", "-pk")
-    list_display = ("received_at", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status")
+    list_display = ("received_at_formatted", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status")
     list_filter = (ProtheusDestinationFilter, "event_type", "status", "received_at", "origin_branch")
     search_fields = ("document", "origin_branch", "body_sha256", "payload__icontains")
     date_hierarchy = "received_at"
@@ -7519,6 +7519,15 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
         ("Corpo bruto original", {"fields": ("content_type", "body_sha256", "raw_body"), "classes": ("collapse",)}),
     )
     list_per_page = 50
+
+    @admin.display(description="Recebido em", ordering="received_at", empty_value="—")
+    def received_at_formatted(self, obj):
+        value = obj.received_at
+        if value is None:
+            return None
+        if timezone.is_aware(value):
+            value = timezone.localtime(value)
+        return value.strftime("%d/%m/%Y -%H:%M")
 
     @property
     def media(self):
