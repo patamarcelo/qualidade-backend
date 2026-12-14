@@ -3096,6 +3096,14 @@ class StripeWebhookView(APIView):
 
         print("[stripe] event:", event_type, "id:", event_id)
 
+        # Guest export sessions must never enter the account-credit logic.
+        if (obj.get("metadata") or {}).get("kind") == "guest_single_export" and event_type.startswith("checkout.session."):
+            if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+                from .guest_checkout import fulfill_guest_session
+                if obj.get("payment_status") == "paid" and not fulfill_guest_session(obj):
+                    return HttpResponse(status=500)
+            return HttpResponse(status=200)
+
         # 1) subscription created/updated
         if event_type in ("customer.subscription.created", "customer.subscription.updated"):
             customer_id = obj.get("customer")
@@ -3914,7 +3922,7 @@ class KMLAccountJobDetailView(APIView):
             "metrics": {
                 k: v
                 for k, v in metrics.items()
-                if k not in ("preview_geojson", "input_preview_geojson", "files_report")
+                if k not in ("preview_geojson", "input_preview_geojson", "files_report", "guest_checkout_v1", "conversion_v1")
             },
         })
 
@@ -4257,10 +4265,9 @@ class KMLJobStatusView(APIView):
             if not anon_id or not job.anon_id or job.anon_id != anon_id:
                 raise NotFound("Not found.")
 
-        try:
-            url = default_storage.url(job.storage_path) if job.storage_path else None
-        except Exception:
-            url = None
+        # A ready artifact is not an authorized download. Do not expose storage
+        # URLs from preview/status responses; use the gated download endpoints.
+        download_available = job.status == KMLMergeJob.STATUS_SUCCESS and bool(job.storage_path)
 
         metrics = job.metrics or {}
 
@@ -4299,8 +4306,8 @@ class KMLJobStatusView(APIView):
                 "bridge_reports": metrics.get("bridge_reports", []),
 
                 # Download
-                "download_url": url,
-                "download_available": bool(url),
+                "download_url": None,
+                "download_available": download_available,
 
                 # Arquivos
                 "input_filenames": job.input_filenames,
