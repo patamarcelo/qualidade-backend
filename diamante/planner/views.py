@@ -87,11 +87,13 @@ def confirm_split(request):
     return Response({"plantios": write(services.confirm_division, request.data, request.user.get_username())}, status=201)
 
 
-@api_view(["PATCH"])
+@api_view(["POST", "PATCH"])
 @authentication_classes([TokenAuthentication])
 @permission_classes([IsAuthenticated])
 def geometry(request, pk):
     require(request, "diamante.change_plantio")
+    if request.method == "POST":
+        return Response(write(services.preview_geometry, pk, request.data))
     return Response({"plantio": write(services.edit_geometry, pk, request.data)})
 
 
