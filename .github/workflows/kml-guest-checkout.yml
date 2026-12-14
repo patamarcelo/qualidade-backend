@@ -1,0 +1,23 @@
+name: KML guest checkout
+on:
+  pull_request:
+    paths:
+      - 'kmltools/**'
+      - '.github/workflows/kml-guest-checkout.yml'
+  push:
+    branches: ['feat/kml-guest-conversion']
+    paths:
+      - 'kmltools/**'
+      - '.github/workflows/kml-guest-checkout.yml'
+jobs:
+  guest-checkout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install Django==5.0 djangorestframework==3.14.0 stripe==14.1.0 firebase-admin==6.2.0 requests==2.31.0
+      - run: python -m compileall -q kmltools
+      - run: python -m kmltools.test_guest_checkout_smoke
