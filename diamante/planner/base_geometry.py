@@ -1,12 +1,13 @@
 """Diagnóstico e edição isolada dos contornos oficiais do mapa base."""
 from itertools import combinations
+from decimal import Decimal
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 from shapely.geometry import mapping
 from shapely.ops import unary_union
 from ..models import Projeto, Talhao
 from .geometry import polygon, serialize, area_m2, TOLERANCE_M2
-from .services import get_active, read_talhao
+from .services import get_active, read_talhao, manual_area
 
 
 def base_rows(projeto):
@@ -98,5 +99,9 @@ def save(pk, data):
     geo = result["geometria"]
     row.map_geo_points = geo["map_geo_points"]
     row.map_centro_id = geo["map_centro_id"]
-    row.save(update_fields=["map_geo_points", "map_centro_id", "modificado"])
+    fields = ["map_geo_points", "map_centro_id", "modificado"]
+    if "area_ha" in data:
+        row.area_total = manual_area(data["area_ha"], maximum=Decimal("9999.99"))
+        fields.append("area_total")
+    row.save(update_fields=fields)
     return read_talhao(row)
