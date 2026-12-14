@@ -70,6 +70,53 @@ def edit_plantations(doc, data, now, entry):
         fail("Talhão inválido.")
     if set(remove) & locked_ids(doc):
         fail("Não é possível remover talhão com progressão registrada.")
+    updates = data.get("update", [])
+    if not isinstance(updates, list) or len(updates) > len(existing):
+        fail("Alterações de área inválidas.")
+    if updates:
+        reason = data.get("area_change_reason", "")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            fail("Informe o motivo da alteração de área (até 2000 caracteres).")
+        entry["area_change_reason"] = reason.strip()
+    changes = []
+    used = set()
+    # Resolve current SQL planting by the same identity used by the catalog.
+    live = {}
+    if updates:
+        for p in plantings(doc):
+            identity = (p.talhao_id, operational_id(p))
+            live.setdefault(identity, []).append(p)
+    tracked = {}
+    for progress in doc.get("progresses", []):
+        for row in progress.get("plantations", []):
+            tracked[row["id"]] = tracked.get(row["id"], Decimal(0)) + area(row["applied_area"])
+    for item in updates:
+        if not isinstance(item, dict) or type(item.get("row_id")) is not int:
+            fail("Talhão inválido.")
+        row_id = item["row_id"]
+        if row_id not in existing or row_id in used or row_id in remove:
+            fail("Talhão inválido, repetido ou marcado para remoção.")
+        used.add(row_id)
+        row = existing[row_id]
+        matches = live.get(key(row["plantation"]), [])
+        if len(matches) != 1:
+            fail("Plantio atual indisponível ou ambíguo para alteração de área.")
+        planting = matches[0]
+        n = area(item.get("sought_area"))
+        previous = area(row["sought_area"])
+        applied = area(row.get("applied_area", 0))
+        if applied != tracked.get(row_id, Decimal(0)):
+            fail("Área aplicada não corresponde ao histórico de progressões.")
+        if n <= 0 or n < applied or n > planting.area_colheita:
+            fail("Área solicitada deve ser positiva, não inferior à aplicada e não superior à área atual do plantio.")
+        if n != previous:
+            changes.append({"id": row_id, "name": row["plantation"]["name"],
+                "previous_area": float(previous), "new_area": float(n),
+                "planting_area": float(planting.area_colheita), "applied_area": float(applied)})
+            row["sought_area"] = float(n)
+            row["updated_at"] = now
+    if changes:
+        entry["updated_plantation_areas"] = changes
     rows = [r for r in doc["plantations"] if r["id"] not in remove]
     # Also disallow re-adding a row in the same operation.
     seen = {key(r["plantation"]) for r in doc["plantations"]}
