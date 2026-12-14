@@ -2253,6 +2253,8 @@ class FarmWarehouseProject(models.Model):
 
 
 class FarmStockBalance(models.Model):
+    average_unit_cost = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    inventory_value = models.DecimalField(max_digits=24, decimal_places=6, null=True, blank=True)
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
     unit = models.CharField(max_length=8)
@@ -2266,6 +2268,8 @@ class FarmStockBalance(models.Model):
 
 
 class FarmStockMovement(models.Model):
+    unit_cost = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    total_cost = models.DecimalField(max_digits=24, decimal_places=6, null=True, blank=True)
     projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT, null=True, blank=True)
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
@@ -2330,3 +2334,40 @@ class ProtheusIntegrationEvent(models.Model):
 
     def __str__(self):
         return f"{self.get_event_type_display()} | {self.origin_branch}/{self.document} | {self.pk}"
+
+
+class FarmStockReceipt(models.Model):
+    event = models.ForeignKey(ProtheusIntegrationEvent, on_delete=models.PROTECT, related_name="stock_receipts")
+    warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT, null=True, blank=True)
+    document = models.CharField(max_length=80)
+    series = models.CharField(max_length=20)
+    origin_branch = models.CharField(max_length=40)
+    destination_branch = models.CharField(max_length=20)
+    destination_storage = models.CharField(max_length=20)
+    status = models.CharField(max_length=24, default="unassigned", db_index=True)
+    destination_audit = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["document", "series", "origin_branch", "destination_branch", "destination_storage"], name="farm_receipt_fiscal_key")]
+
+
+class FarmStockReceiptItem(models.Model):
+    receipt = models.ForeignKey(FarmStockReceipt, on_delete=models.PROTECT, related_name="items")
+    item_index = models.PositiveIntegerField()
+    protheus_code = models.CharField(max_length=80)
+    description = models.CharField(max_length=300)
+    fiscal_quantity = models.DecimalField(max_digits=18, decimal_places=6)
+    fiscal_value = models.DecimalField(max_digits=24, decimal_places=6, null=True, blank=True)
+    expected_quantity = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    unit = models.CharField(max_length=8, blank=True, default="")
+    product = models.ForeignKey(Defensivo, on_delete=models.PROTECT, null=True, blank=True)
+    source = models.JSONField(default=dict)
+    received_quantity = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    movement = models.OneToOneField(FarmStockMovement, on_delete=models.PROTECT, null=True, blank=True, related_name="fiscal_receipt_item")
+    confirmed_by = models.CharField(max_length=128, blank=True, default="")
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=2000, blank=True, default="")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["receipt", "item_index"], name="farm_receipt_item_index")]
