@@ -71,7 +71,7 @@ def movement_data(m):
             "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True,
             "application": m.application_code or None, "project_id": m.projeto_id, "project": m.projeto.nome if m.projeto_id else None, "ap_movement_id": m.ap_movement_id,
             "reverses_id": m.reverses_id, "reversed": getattr(m, "is_reversed", False),
-            "can_delete": m.kind in INCOMING | OUTGOING and m.application_id is None and not m.reverses_id and not getattr(m, "is_reversed", False)}
+            "can_delete": m.kind in INCOMING | OUTGOING and m.application_id is None and not m.reverses_id and not getattr(m, "is_reversed", False) and not hasattr(m, "fiscal_receipt_item")}
 
 
 @transaction.atomic
@@ -295,6 +295,8 @@ def reverse_manual(warehouse_id, project_id, movement_id, operation_id, actor_ui
     original = FarmStockMovement.objects.filter(pk=movement_id, warehouse=warehouse).first()
     if original is None:
         raise NotFound("Movimentação não encontrada.")
+    if hasattr(original, "fiscal_receipt_item"):
+        raise ValidationError("Entrada fiscal vinculada a NF; solicite revisão administrativa.")
     if original.kind not in INCOMING | OUTGOING or original.application_id is not None or original.reverses_id:
         raise ValidationError("Somente lançamentos manuais podem ser excluídos aqui. Corrija retiradas e devoluções na AP.")
     existing = FarmStockMovement.objects.filter(reverses=original).first()

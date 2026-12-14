@@ -1,7 +1,11 @@
 from django.urls import path
-from . import management, stock
+from . import management, stock, receipts
 
 urlpatterns = [
+    path("receipts/admin/", receipts.admin_receipts),
+    path("receipts/<int:receipt_id>/redirect/", receipts.redirect),
+    path("projects/<int:project_id>/receipts/", receipts.project_receipts),
+    path("projects/<int:project_id>/receipts/<int:receipt_id>/confirm/", receipts.confirm),
     path("catalog/products/", management.products_catalog),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/", stock.stock),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/movements/<int:movement_id>/reverse/", stock.reverse),

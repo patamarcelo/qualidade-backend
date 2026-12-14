@@ -56,6 +56,7 @@ def projects(request):
     permissions["canMoveFarmInputs"] = claims.get("canMoveFarmInputs") is True
     permissions["canManageFarmStock"] = claims.get("canManageFarmStock") is True
     permissions["canDeleteFarmApplicacoes"] = can_delete_application(actor)
+    permissions["canAdminFiscalReceipts"] = can_delete_application(actor) and claims.get("farmApplicacoesOnly") is not True
     permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
                      "projects": [{"id": p.pk, "name": p.nome, "farm": str(p.fazenda)} for p in allowed]})

@@ -1,0 +1,154 @@
+"""Manual fiscal receipt pilot, scoped to authorized projects."""
+from uuid import uuid4
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.exceptions import PermissionDenied, ValidationError, NotFound
+from rest_framework.response import Response
+from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse,
+    FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo)
+from .management import authenticated_user, access, can_delete_application
+from .receipt_services import import_event, redirect_receipt, decimal_value
+from .stock import post_manual, linked_warehouse
+from .services import UNITS
+
+
+def administrator(request):
+    actor = authenticated_user(request)
+    access(request, actor)
+    if not can_delete_application(actor) or (actor.custom_claims or {}).get("farmApplicacoesOnly") is True:
+        raise PermissionDenied("Operação exclusiva do superadministrador.")
+    return actor
+
+
+def serialize(receipt, admin=False):
+    rows = []
+    for item in receipt.items.all():
+        rows.append({"id": item.pk, "code": item.protheus_code, "description": item.description,
+            "fiscal_quantity": str(item.fiscal_quantity), "expected_quantity": str(item.expected_quantity) if item.expected_quantity is not None else None,
+            "unit": item.unit, "product_id": item.product_id, "product": item.product.produto if item.product_id else None,
+            "received_quantity": str(item.received_quantity) if item.received_quantity is not None else None,
+            "confirmed": item.confirmed_at is not None, "note": item.note})
+    result = {"id": receipt.pk, "document": receipt.document, "series": receipt.series,
+        "origin": receipt.origin_branch, "destination": receipt.destination_branch + "/" + receipt.destination_storage,
+        "warehouse_id": receipt.warehouse_id, "warehouse": str(receipt.warehouse) if receipt.warehouse_id else None,
+        "status": receipt.status, "date": receipt.event.received_at.isoformat(), "items": rows}
+    if admin:
+        result["destination_audit"] = receipt.destination_audit
+    return result
+
+
+def queryset():
+    return FarmStockReceipt.objects.select_related("warehouse__fazenda", "event").prefetch_related("items__product").order_by("-id")
+
+
+@api_view(["GET", "POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def admin_receipts(request):
+    actor = administrator(request)
+    if request.method == "POST":
+        event = ProtheusIntegrationEvent.objects.filter(pk=request.data.get("event_id"), event_type="nf_received").first()
+        if event is None:
+            raise NotFound("Evento fiscal não encontrado.")
+        return Response({"receipts": [serialize(r, True) for r in import_event(event, actor.uid)]})
+    document = request.query_params.get("document", "").strip()
+    events = ProtheusIntegrationEvent.objects.filter(event_type="nf_received", status="completed")
+    if document:
+        events = events.filter(document=document)
+    else:
+        events = events.none()
+    return Response({"receipts": [serialize(r, True) for r in queryset()[:200]],
+        "events": [{"id": e.pk, "document": e.document, "origin": e.origin_branch,
+                    "date": e.received_at.isoformat()} for e in events.order_by("-pk")[:50]],
+        "warehouses": [{"id": w.pk, "name": str(w)} for w in FarmWarehouse.objects.filter(active=True).select_related("fazenda").order_by("fazenda__nome", "name")]})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def redirect(request, receipt_id):
+    actor = administrator(request)
+    return Response(serialize(redirect_receipt(receipt_id, request.data.get("warehouse_id"), actor.uid, request.data.get("reason")), True))
+
+
+def project_scope(request, project_id):
+    actor = authenticated_user(request)
+    claims, allowed = access(request, actor)
+    if not allowed.filter(pk=project_id).exists():
+        raise NotFound("Projeto não encontrado.")
+    links = FarmWarehouseProject.objects.filter(projeto_id=project_id, active=True,
+        warehouse__active=True, warehouse__fazenda_id=F("projeto__fazenda_id"))
+    return actor, claims, links.values_list("warehouse_id", flat=True)
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def project_receipts(request, project_id):
+    _, claims, warehouses = project_scope(request, project_id)
+    return Response({"receipts": [serialize(r) for r in queryset().filter(warehouse_id__in=warehouses)[:200]],
+                     "can_confirm": claims.get("canManageFarmStock") is True})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def confirm(request, project_id, receipt_id):
+    actor, claims, warehouses = project_scope(request, project_id)
+    if claims.get("canManageFarmStock") is not True:
+        raise PermissionDenied("Gestão de estoque não liberada.")
+    if request.data.get("confirm_physical") is not True:
+        raise ValidationError("Confirme a conferência física.")
+    with transaction.atomic():
+        receipt = FarmStockReceipt.objects.select_for_update().filter(pk=receipt_id, warehouse_id__in=warehouses).first()
+        if receipt is None:
+            raise NotFound("Recebimento não encontrado.")
+        if request.data.get("warehouse_id") != receipt.warehouse_id:
+            raise ValidationError("Destino alterado. Atualize a nota antes de confirmar.")
+        warehouse = linked_warehouse(receipt.warehouse_id, project_id, lock=True, active=True)
+        if warehouse is None or not warehouse.stock_enabled_at:
+            raise ValidationError("Estoque físico não ativado neste almoxarifado.")
+        if receipt.status not in ("pending", "partial", "review"):
+            raise ValidationError("Recebimento indisponível para conferência.")
+        # Cancellation handling is not automated in the pilot. Block known later cancellations.
+        if ProtheusIntegrationEvent.objects.filter(event_type="nf_deleted", document=receipt.document,
+                origin_branch=receipt.origin_branch, received_at__gte=receipt.event.received_at).exists():
+            raise ValidationError("Existe evento de cancelamento para esta NF. Solicite revisão administrativa.")
+        item = receipt.items.filter(pk=request.data.get("item_id")).first()
+        if item is None or item.confirmed_at is not None:
+            raise ValidationError("Item inexistente ou já conferido.")
+        product = Defensivo.objects.filter(pk=request.data.get("product_id"), ativo=True,
+            unidade_medida__in=UNITS).exclude(tipo="operacao").first()
+        if product is None:
+            raise ValidationError("Defensivo inválido.")
+        unit = UNITS[product.unidade_medida]
+        if item.expected_quantity is None or item.unit != unit:
+            raise ValidationError("Unidade ou conversão fiscal não validada. Recebimento bloqueado nesta versão piloto.")
+        n = decimal_value(request.data.get("quantity"), "Quantidade recebida")
+        if n > item.expected_quantity:
+            raise ValidationError("Quantidade superior à fiscal exige revisão administrativa.")
+        note = request.data.get("note", "")
+        if not isinstance(note, str) or len(note) > 1000 or (n != item.expected_quantity and not note.strip()):
+            raise ValidationError("Informe a justificativa da divergência (até 1000 caracteres).")
+        if n:
+            movement = post_manual(warehouse.pk, project_id, {"kind": "entry",
+                "operation_id": str(uuid4()), "product_id": product.pk, "quantity": str(n),
+                "note": f"NF {receipt.document} / série {receipt.series} / item {item.item_index} — {note.strip()}"}, actor.uid)
+            item.movement = movement
+        item.product = product
+        item.received_quantity = n
+        item.confirmed_by = actor.uid
+        item.confirmed_at = timezone.now()
+        item.note = note.strip()
+        item.save(update_fields=["movement", "product", "received_quantity", "confirmed_by", "confirmed_at", "note"])
+        if receipt.items.filter(confirmed_at__isnull=True).exists():
+            receipt.status = "partial"
+        elif receipt.items.exclude(received_quantity=F("expected_quantity")).exists():
+            receipt.status = "review"
+        else:
+            receipt.status = "received"
+        receipt.save(update_fields=["status"])
+        return Response(serialize(receipt))
