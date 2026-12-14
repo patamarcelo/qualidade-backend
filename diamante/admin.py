@@ -7599,7 +7599,7 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
         # the shared ModelAdmin instance or execute queries for every event.
         catalog = None
 
-        @admin.display(description="Fazenda / projeto / almoxarifado")
+        @admin.display(description="Fazenda / projetos")
         def destination_names(obj):
             nonlocal catalog
             if catalog is None:
@@ -7617,22 +7617,22 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
         if not keys or keys == {None}:
             return "—"
 
-        labels = []
+        projects_by_farm = defaultdict(set)
+        unmapped = False
         for key in sorted(keys - {None}):
             groups = catalog.get(key)
-            names = []
-            if groups:
-                for fazenda, entry in sorted(groups.items()):
-                    parts = [fazenda]
-                    if entry["projects"]:
-                        parts.append("Projetos: " + ", ".join(sorted(entry["projects"])))
-                    if entry["warehouses"]:
-                        parts.append("Almox.: " + ", ".join(sorted(entry["warehouses"])))
-                    names.append(" — ".join(parts))
-            label = " | ".join(names) or "Sem mapeamento"
-            if len(keys) > 1:
-                label = f"{key[0]} / {key[1]}: {label}"
-            labels.append(label)
+            if not groups:
+                unmapped = True
+                continue
+            for fazenda, entry in groups.items():
+                projects_by_farm[fazenda].update(entry["projects"])
+
+        labels = [
+            f"{fazenda} ({len(projects)} {'projeto' if len(projects) == 1 else 'projetos'})"
+            for fazenda, projects in sorted(projects_by_farm.items())
+        ]
+        if unmapped:
+            labels.append("Sem mapeamento")
         if None in keys:
             labels.append("Destino incompleto")
         return "; ".join(labels)
