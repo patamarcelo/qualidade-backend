@@ -8,6 +8,7 @@ from .models import BillingProfile, WeeklyUsage, KMLMergeJob, MergeFeedback, Unl
 
 from django.db.models import OuterRef, Subquery, IntegerField, Value, Case, When, F,  CharField, Count, Sum, TextField
 from django.db.models.functions import Coalesce, Trim, Cast
+from django.db.models.fields.json import KeyTransform
 from django.db.models.expressions import Func
 from django.db.models import Count
 
@@ -318,6 +319,7 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
         "plan_badge",
         "status_badge",
         "download_state",
+        "conversion_stage",
         "recovery_email_action",
         "merge_preview_button",
         "visitor_country_name",
@@ -475,6 +477,7 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
             super()
             .get_queryset(request)
             .select_related("user")
+            .annotate(conversion_data=KeyTransform("conversion_v1", "metrics"))
             .defer(
                 "metrics",
                 "input_filenames",
@@ -690,6 +693,29 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
     status_badge.short_description = "Status"
     status_badge.admin_order_field = "status"
     
+    @admin.display(description="Conversion")
+    def conversion_stage(self, obj):
+        if obj.download_count:
+            return "Downloaded"
+        data = getattr(obj, "conversion_data", None) or {}
+        if not isinstance(data, dict):
+            data = {}
+        stages = (
+            ("payment_confirmed", "Paid"),
+            ("checkout_created", "Checkout created"),
+            ("checkout_failed", "Checkout failed"),
+            ("checkout_cancelled", "Checkout cancelled"),
+            ("login_completed", "Login completed"),
+            ("login_started", "Login started"),
+            ("single_clicked", "Single clicked"),
+            ("pack_clicked", "Pack clicked"),
+            ("offer_viewed", "Offer viewed"),
+        )
+        for key, label in stages:
+            if key in data:
+                return label
+        return "—"
+
     def download_state(self, obj):
         if getattr(obj, "download_unlocked", False):
             source = (getattr(obj, "download_unlock_source", "") or "unlocked").strip()
