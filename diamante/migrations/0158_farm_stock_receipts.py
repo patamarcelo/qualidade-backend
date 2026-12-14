@@ -3,7 +3,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
-    dependencies = [("diamante", "0156_farm_warehouse_projects")]
+    dependencies = [("diamante", "0157_projeto_pre_st_config")]
     operations = [
         migrations.AddField(model_name="farmstockmovement", name="unit_cost", field=models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)),
         migrations.AddField(model_name="farmstockmovement", name="total_cost", field=models.DecimalField(max_digits=24, decimal_places=6, null=True, blank=True)),
