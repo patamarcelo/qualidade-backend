@@ -75,6 +75,17 @@ def planned_area(value, fallback):
         raise ValidationError("Área planejada inválida.")
 
 
+def manual_area(value, maximum=Decimal("999999.99")):
+    """Validate an explicitly entered area without silently rounding it."""
+    try:
+        n = Decimal(str(value))
+        if not n.is_finite() or n <= 0 or n > maximum or n != n.quantize(Decimal("0.01")):
+            raise InvalidOperation()
+        return n.quantize(Decimal("0.01"))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError("Informe uma área positiva, com até duas casas decimais, dentro do limite do cadastro.")
+
+
 def create_plantio(projeto, safra, ciclo, t, variety, shape, area=None, protected=False, replantio=False):
     if Plantio.objects.filter(safra=safra, ciclo=ciclo, talhao=t).exists():
         raise ValidationError(f"Já existe plantio para {t.id_talhao} nesta safra/ciclo.")
@@ -358,6 +369,25 @@ def confirm_division(data, actor=None):
     return [read_plantio(p) for p in result]
 
 
+def validate_edited_geometry(p, data):
+    if p.finalizado_colheita or p.plantio_descontinuado or p.talhao_desativado or not p.ativo:
+        raise ValidationError("Plantio encerrado ou desativado.")
+    if data.get("modificado") != p.modificado.isoformat():
+        raise ValidationError("O plantio foi alterado. Recarregue os dados.")
+    shape = polygon(data.get("map_geo_points"))
+    existing = active_plantios(p.talhao.fazenda, p.safra, p.ciclo).select_related("talhao")
+    check_overlap(shape, existing, exclude=p.pk)
+    return serialize(shape)
+
+
+def preview_geometry(pk, data):
+    try:
+        p = Plantio.objects.select_related("talhao").get(pk=pk, ativo=True)
+    except Plantio.DoesNotExist:
+        raise ValidationError("Plantio não encontrado.")
+    return {"geometria": validate_edited_geometry(p, data)}
+
+
 @transaction.atomic
 def edit_geometry(pk, data):
     try:
@@ -366,30 +396,25 @@ def edit_geometry(pk, data):
         raise ValidationError("Plantio não encontrado.")
     Projeto.objects.select_for_update().get(pk=p.talhao.fazenda_id)
     p = Plantio.objects.select_for_update().select_related("talhao").get(pk=pk)
-    if p.finalizado_colheita or p.plantio_descontinuado or p.talhao_desativado:
-        raise ValidationError("Plantio encerrado ou desativado.")
-    if data.get("modificado") != p.modificado.isoformat():
-        raise ValidationError("O plantio foi alterado. Recarregue os dados.")
-    shape = polygon(data.get("map_geo_points"))
-    existing = active_plantios(p.talhao.fazenda, p.safra, p.ciclo).select_related("talhao")
-    check_overlap(shape, existing, exclude=p.pk)
-    geo = serialize(shape)
+    geo = validate_edited_geometry(p, data)
     p.map_geo_points = geo["map_geo_points"]
     p.map_centro_id = geo["map_centro_id"]
     p.farmbox_update_geometry = False
     mode = data.get("area_mode", "none")
     if mode == "planned":
-        p.area_planejamento_plantio = planned_area(None, geo["area_ha"])
+        p.area_planejamento_plantio = manual_area(data["area_ha"]) if "area_ha" in data else planned_area(None, geo["area_ha"])
         if not p.inicializado_plantio and not p.finalizado_plantio:
             p.area_colheita = p.area_planejamento_plantio
     elif mode == "planted":
         if not p.inicializado_plantio:
             raise ValidationError("Plantio ainda não iniciado.")
-        p.area_colheita = planned_area(None, geo["area_ha"])
+        p.area_colheita = manual_area(data["area_ha"]) if "area_ha" in data else planned_area(None, geo["area_ha"])
         if p.area_parcial and p.area_colheita < p.area_parcial:
             raise ValidationError("A área plantada não pode ser inferior à área colhida.")
     elif mode != "none":
         raise ValidationError("Modo de área inválido.")
+    if mode == "planned" and p.area_parcial and p.area_colheita < p.area_parcial:
+        raise ValidationError("A área plantada não pode ser inferior à área colhida.")
     p.full_clean()
     p.save()
     return read_plantio(p)
