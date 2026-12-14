@@ -1,7 +1,8 @@
 from types import SimpleNamespace
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
-from .pre_st_config import consolidate_open_apps, resolve_destination
+from .models import EmailAberturaST, Fazenda, Projeto, TiposAtividadeEmails
+from .pre_st_config import consolidate_open_apps, resolve_destination, pre_st_email_recipients
 
 
 def project(name, farmbox_id, filial, armazem, enabled=True, fazenda_id=None):
@@ -42,3 +43,42 @@ class PreStConfigTests(SimpleTestCase):
         for names in ([], ["Desconhecido"], ["Novo Horizonte"], ["Ouro Branco", "Benção de Deus"]):
             with self.assertRaises(ValueError):
                 resolve_destination(self.catalog, names)
+
+
+
+class PreStEmailRecipientsTests(TestCase):
+    def setUp(self):
+        farm = Fazenda.objects.create(nome="Fazenda Teste Email Pré-ST", id_d=990001)
+        self.ouro = Projeto.objects.create(nome="Projeto Ouro Branco Teste", id_d=990001, fazenda=farm)
+        self.other = Projeto.objects.create(nome="Projeto Safira Teste", id_d=990002, fazenda=farm)
+        self.unselected = Projeto.objects.create(nome="Projeto Cacíque Teste", id_d=990003, fazenda=farm)
+        self.catalog = [self.ouro, self.other, self.unselected]
+        self.opening, _ = TiposAtividadeEmails.objects.get_or_create(tipo="Abertura St")
+        self.other_activity, _ = TiposAtividadeEmails.objects.get_or_create(tipo="Outro Teste Pré-ST")
+        self.add_recipient("ouro@example.com", [self.ouro], self.opening)
+        self.add_recipient("both@example.com", [self.ouro, self.other], self.opening)
+        self.add_recipient("safira@example.com", [self.other], self.opening)
+        self.add_recipient("outside@example.com", [self.unselected], self.opening)
+        self.add_recipient("inactive@example.com", [self.ouro], self.opening, active=False)
+        self.add_recipient("wrong-activity@example.com", [self.ouro], self.other_activity)
+
+    def add_recipient(self, email, projects, activity, active=True):
+        recipient = EmailAberturaST.objects.create(email=email, ativo=active)
+        recipient.projetos.add(*projects)
+        recipient.atividade.add(activity)
+
+    def test_project_and_farm_prefixes_select_same_recipients(self):
+        expected = ["both@example.com", "ouro@example.com"]
+        for name in ("Projeto Ouro Branco Teste", "Fazenda Ouro Branco Teste", "  ouro branco teste  "):
+            self.assertEqual(pre_st_email_recipients(self.catalog, [name]), expected)
+
+    def test_all_selected_projects_without_duplicates_or_unselected_recipients(self):
+        self.assertEqual(
+            pre_st_email_recipients(self.catalog, ["Projeto Ouro Branco Teste", "Fazenda Safira Teste"]),
+            ["both@example.com", "ouro@example.com", "safira@example.com"],
+        )
+
+    def test_unknown_project_does_not_broaden_recipients(self):
+        with self.assertRaises(ValueError):
+            pre_st_email_recipients(self.catalog, ["Projeto desconhecido"])
+        self.assertEqual(pre_st_email_recipients(self.catalog, []), [])
