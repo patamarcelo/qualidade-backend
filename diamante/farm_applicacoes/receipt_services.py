@@ -1,11 +1,12 @@
 """Explicit fiscal staging; never posts inventory or calls FarmBox."""
 import json
+from uuid import uuid4
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
-from diamante.models import FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse, Defensivo
+from diamante.models import FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse, Defensivo, FarmStockMovement, FarmStockBalance, FarmWarehouseProject
 from .services import UNITS
 
 
@@ -121,7 +122,7 @@ def import_event(event, actor_uid):
 
 
 @transaction.atomic
-def redirect_receipt(receipt_id, warehouse_id, actor_uid, reason):
+def redirect_receipt(receipt_id, warehouse_id, actor_uid, reason, permanent=False):
     receipt = FarmStockReceipt.objects.select_for_update().filter(pk=receipt_id).first()
     if not receipt:
         raise ValidationError("Recebimento não encontrado.")
@@ -129,13 +130,87 @@ def redirect_receipt(receipt_id, warehouse_id, actor_uid, reason):
         raise ValidationError("Recebimento já conferido não pode ser redirecionado.")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
         raise ValidationError("Informe o motivo do direcionamento.")
-    warehouse = FarmWarehouse.objects.filter(pk=warehouse_id, active=True).first()
+    warehouse = FarmWarehouse.objects.select_for_update().filter(pk=warehouse_id, active=True).first()
     if warehouse is None:
         raise ValidationError("Almoxarifado ativo não encontrado.")
+    if not FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True,
+            projeto__fazenda_id=warehouse.fazenda_id, projeto__farm_applicacoes_enabled=True).exists():
+        raise ValidationError("Destino sem projeto ativo vinculado.")
+    if permanent:
+        if (warehouse.filial or warehouse.armazem) and (warehouse.filial, warehouse.armazem) != (receipt.destination_branch, receipt.destination_storage):
+            raise ValidationError("Almoxarifado já possui outro vínculo fiscal. Revise o cadastro.")
+        if FarmWarehouse.objects.exclude(pk=warehouse.pk).filter(filial=receipt.destination_branch, armazem=receipt.destination_storage).exists():
+            raise ValidationError("Destino fiscal já vinculado a outro almoxarifado.")
+        try:
+            with transaction.atomic():
+                warehouse.filial = receipt.destination_branch
+                warehouse.armazem = receipt.destination_storage
+                warehouse.save(update_fields=["filial", "armazem"])
+        except IntegrityError:
+            raise ValidationError("Vínculo fiscal em conflito. Atualize e tente novamente.")
     receipt.destination_audit = [*receipt.destination_audit, {"actor": actor_uid,
         "at": timezone.now().isoformat(), "previous_warehouse_id": receipt.warehouse_id,
-        "warehouse_id": warehouse.pk, "reason": reason.strip(), "action": "redirect"}]
+        "warehouse_id": warehouse.pk, "reason": reason.strip(), "action": "redirect", "permanent": permanent}]
     receipt.warehouse = warehouse
     receipt.status = "pending"
     receipt.save(update_fields=["warehouse", "status", "destination_audit"])
+    return receipt
+
+
+@transaction.atomic
+def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations):
+    """Reverse confirmed lines and reopen without deleting fiscal history."""
+    from .stock_bridge import pending_guard
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+        raise ValidationError("Informe a justificativa do estorno (até 1000 caracteres).")
+    receipt = FarmStockReceipt.objects.select_for_update().filter(pk=receipt_id).first()
+    if receipt is None or not receipt.warehouse_id:
+        raise ValidationError("Recebimento sem destino válido.")
+    items = list(receipt.items.filter(confirmed_at__isnull=False).order_by("pk"))
+    if not items:
+        raise ValidationError("Nenhum item conferido para estornar.")
+    current = {str(i.pk): i.confirmed_at.isoformat() for i in items}
+    if expected_confirmations != current:
+        raise ValidationError("Conferência alterada. Atualize a NF antes de estornar.")
+    warehouse = FarmWarehouse.objects.select_for_update().get(pk=receipt.warehouse_id)
+    pending_guard(warehouse)
+    audit = []
+    for item in items:
+        original = item.movement
+        reversed_id = None
+        if original:
+            if (original.warehouse_id != warehouse.pk or original.kind != "entry"
+                    or original.product_id != item.product_id or original.quantity != item.received_quantity
+                    or FarmStockMovement.objects.filter(reverses=original).exists()):
+                raise ValidationError("Movimentação fiscal inconsistente ou já estornada.")
+            balance = FarmStockBalance.objects.filter(warehouse=warehouse, product_id=original.product_id).first()
+            if balance is None or balance.unit != original.unit:
+                raise ValidationError("Saldo físico inconsistente. Regularize antes do estorno.")
+            result = balance.quantity - original.quantity
+            if abs(result) >= Decimal("1000000000000"):
+                raise ValidationError("Saldo fora do limite permitido.")
+            balance.quantity = result
+            balance.save(update_fields=["quantity", "updated_at"])
+            reversal = FarmStockMovement.objects.create(warehouse=warehouse, projeto_id=original.projeto_id,
+                product_id=original.product_id, unit=original.unit, kind="manual_reverse_out",
+                quantity=original.quantity, balance_after=result, operation_id=uuid4(), actor_uid=actor_uid,
+                reverses=original, note=f"Estorno fiscal NF {receipt.document} / item {item.item_index} — {reason.strip()}")
+            reversed_id = reversal.pk
+        elif item.received_quantity != 0:
+            raise ValidationError("Item conferido sem movimentação correspondente.")
+        audit.append({"item_id": item.pk, "product_id": item.product_id,
+            "quantity": str(item.received_quantity), "confirmed_by": item.confirmed_by,
+            "confirmed_at": item.confirmed_at.isoformat(), "note": item.note,
+            "movement_id": item.movement_id, "reversal_id": reversed_id})
+        item.movement = None
+        item.received_quantity = None
+        item.confirmed_by = ""
+        item.confirmed_at = None
+        item.note = ""
+        item.save(update_fields=["movement", "received_quantity", "confirmed_by", "confirmed_at", "note"])
+    receipt.status = "pending"
+    receipt.destination_audit = [*receipt.destination_audit, {"action": "reopen",
+        "actor": actor_uid, "at": timezone.now().isoformat(), "warehouse_id": warehouse.pk,
+        "reason": reason.strip(), "items": audit}]
+    receipt.save(update_fields=["status", "destination_audit"])
     return receipt

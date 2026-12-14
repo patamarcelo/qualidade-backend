@@ -2,6 +2,8 @@ from django.urls import path
 from . import management, stock, receipts
 
 urlpatterns = [
+    path("receipts/<int:receipt_id>/reopen/", receipts.reopen),
+    path("projects/<int:project_id>/receipts/count/", receipts.pending_count),
     path("receipts/admin/", receipts.admin_receipts),
     path("receipts/<int:receipt_id>/redirect/", receipts.redirect),
     path("projects/<int:project_id>/receipts/", receipts.project_receipts),

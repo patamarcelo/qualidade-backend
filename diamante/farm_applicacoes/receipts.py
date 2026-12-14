@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse,
     FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo)
 from .management import authenticated_user, access, can_admin_fiscal_receipts
-from .receipt_services import import_event, redirect_receipt, decimal_value
+from .receipt_services import import_event, redirect_receipt, decimal_value, reopen_receipt
 from .stock import post_manual, linked_warehouse
 from .services import UNITS
 
@@ -30,7 +30,7 @@ def serialize(receipt, admin=False):
             "fiscal_quantity": str(item.fiscal_quantity), "expected_quantity": str(item.expected_quantity) if item.expected_quantity is not None else None,
             "unit": item.unit, "product_id": item.product_id, "product": item.product.produto if item.product_id else None,
             "received_quantity": str(item.received_quantity) if item.received_quantity is not None else None,
-            "confirmed": item.confirmed_at is not None, "note": item.note})
+            "confirmed": item.confirmed_at is not None, "confirmed_at": item.confirmed_at.isoformat() if item.confirmed_at else None, "note": item.note})
     result = {"id": receipt.pk, "document": receipt.document, "series": receipt.series,
         "origin": receipt.origin_branch, "destination": receipt.destination_branch + "/" + receipt.destination_storage,
         "warehouse_id": receipt.warehouse_id, "warehouse": str(receipt.warehouse) if receipt.warehouse_id else None,
@@ -71,7 +71,7 @@ def admin_receipts(request):
 @permission_classes([AllowAny])
 def redirect(request, receipt_id):
     actor = administrator(request)
-    return Response(serialize(redirect_receipt(receipt_id, request.data.get("warehouse_id"), actor.uid, request.data.get("reason")), True))
+    return Response(serialize(redirect_receipt(receipt_id, request.data.get("warehouse_id"), actor.uid, request.data.get("reason"), request.data.get("permanent") is True), True))
 
 
 def project_scope(request, project_id):
@@ -152,3 +152,23 @@ def confirm(request, project_id, receipt_id):
             receipt.status = "received"
         receipt.save(update_fields=["status"])
         return Response(serialize(receipt))
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def reopen(request, receipt_id):
+    actor = administrator(request)
+    if request.data.get("confirm_reverse") is not True:
+        raise ValidationError("Confirme o estorno e a reabertura da NF.")
+    return Response(serialize(reopen_receipt(receipt_id, actor.uid, request.data.get("reason"),
+        request.data.get("expected_confirmations")), True))
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def pending_count(request, project_id):
+    _, _, warehouses = project_scope(request, project_id)
+    return Response({"count": FarmStockReceipt.objects.filter(warehouse_id__in=warehouses,
+        status__in=("pending", "partial")).count()})
