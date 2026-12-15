@@ -80,8 +80,9 @@
 <body>
     <div class="email-container">
         <div class="header">
-            <h1>Abertura Pré ST</h1>
-            <h5>Pré ST: {{ st_number }}</h5>
+            <h1>{% if internal_request %}Solicitação interna de insumos{% else %}Abertura Pré ST{% endif %}</h1>
+            <h5>{% if internal_request %}Solicitação{% else %}Pré ST{% endif %}: {{ st_number }}</h5>
+            {% if internal_request %}<p>Registro interno, sem envio ao Protheus.</p>{% endif %}
         </div>
         <div class="content">
             <div class="projetos">
@@ -149,7 +150,7 @@
             
         </div>
         <div class="footer">
-            &copy; Pré ST {{ st_number }} aberta com os dados do Farmbox.
+            &copy; {% if internal_request %}Solicitação interna {{ st_number }} registrada{% else %}Pré ST {{ st_number }} aberta{% endif %} com os dados do Farmbox.
         </div>
     </div>
 </body>

@@ -9012,8 +9012,9 @@ class StViewSet(viewsets.ModelViewSet):
             pre_st_image_url = image_serializer.validated_data["pre_st_image_url"]
 
             if not generate_pre_st:
-                # Return before any external request, recipient lookup or email construction.
+                # Persist internal requests without calling Protheus.
                 req_data["request_mode"] = "internal"
+                req_data["produtos"] = [{**p, "quantidade": float(number(p["quantidade"]))} for p in req_data["produtos"]]
                 now = timezone.now()
                 minute_code = timezone.localtime(now).strftime("%Y%m%d%H%M")
                 with transaction.atomic():
@@ -9031,26 +9032,28 @@ class StViewSet(viewsets.ModelViewSet):
                     )
                     st.st_numero = f"{minute_code}-{st.pk}" if duplicate else minute_code
                     st.save(update_fields=["st_numero", "modificado"])
-                return Response({
-                    "msg": "Solicitação interna registrada com sucesso.",
-                    "st_number": st.st_numero, "st_id": st.pk,
-                    "sent_by_email": "Não", "request_mode": "internal",
-                    "dados_recebidos": req_data,
-                }, status=status.HTTP_201_CREATED)
+                st_id = st.pk
+                st_number_protheus = st.st_numero
+                should_send_email = True
+            else:
+                st_id = None
+                st_number_protheus = 0
 
-            st_id = None
-            # should change after receive from protheus'api
-            st_number_protheus = 0
             if req_data:
                 # handle data and format properly
                 projetos = req_data.get("Projeto")
                 if projetos:
-                    if generate_pre_st:
+                    try:
                         list_emails = pre_st_email_recipients(catalog, projetos)
-                        if not list_emails:
-                            logger.warning("Nenhum destinatário ativo de Abertura St para os projetos %s", projetos)
-                    else:
-                        list_emails = ["mtpata@icloud.com"]
+                    except Exception:
+                        if generate_pre_st:
+                            raise
+                        logger.exception("Erro ao consultar destinatários da solicitação interna %s", st_number_protheus)
+                        should_send_email = False
+                    if not list_emails:
+                        logger.warning("Nenhum destinatário ativo de Abertura St para os projetos %s", projetos)
+                        if not generate_pre_st:
+                            should_send_email = False
                 print('\n')
                 print('should sent to: ', list_emails)
                 print('\n')
@@ -9134,7 +9137,8 @@ class StViewSet(viewsets.ModelViewSet):
                     'armazem_destino': armazem_destino,
                     'st_number': st_number_protheus,
                     'observacao': observacao,
-                    'produtosGeral': produtos_geral
+                    'produtosGeral': produtos_geral,
+                    'internal_request': not generate_pre_st,
                 }
 
                 # send email function and logic
@@ -9152,7 +9156,7 @@ class StViewSet(viewsets.ModelViewSet):
                 df_combined = pd.merge(df_prest, df, on="Produto", how="left")
 
                 # Fill NaN values in 'Quantidade' with 0 for non-matching rows
-                title_column = f'Pre ST {st_number_protheus}'
+                title_column = f'Pre ST {st_number_protheus}' if generate_pre_st else f'Solicitação {st_number_protheus}'
 
                 df_combined['quantidade'] = df_combined['quantidade'].fillna(0)
                 df_combined['Estoque'] = ''
@@ -9222,7 +9226,7 @@ class StViewSet(viewsets.ModelViewSet):
                     workbook.save(excel_file)
                     excel_file.seek(0)
 
-                    subject = f"Pré ST Aberta: {st_number_protheus}"
+                    subject = f"Pré ST Aberta: {st_number_protheus}" if generate_pre_st else f"Solicitação interna de insumos: {st_number_protheus}"
                     from_email = 'patamarcelo@gmail.com'
 
                     if generate_pre_st:
@@ -9230,7 +9234,7 @@ class StViewSet(viewsets.ModelViewSet):
                             "marcelo.pata@diamanteagricola.com.br",
                         ]
                     else:
-                        cc_list = ["marcelo.pata@diamanteagricola.com.br"]
+                        cc_list = []  # Internal requests notify only configured project recipients.
 
                     template_name = "email/st_open.html"
                     convert_to_html_content =  render_to_string(
@@ -9309,10 +9313,11 @@ class StViewSet(viewsets.ModelViewSet):
                 check_here = 'Não'
 
             response = {
-                'msg': 'St Aberta com Successo',
+                'msg': 'St Aberta com Successo' if generate_pre_st else 'Solicitação interna registrada com sucesso.',
                 'st_number': st_number_protheus,
                 'st_id': st_id,
                 'sent_by_email': check_here,
+                'request_mode': 'protheus' if generate_pre_st else 'internal',
                 'dados_recebidos': req_data
             }
             return Response(response, status=status.HTTP_201_CREATED)
