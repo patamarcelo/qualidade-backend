@@ -84,6 +84,23 @@ def resolve_destination(catalog, names):
     return routes.pop()
 
 
+def resolve_request_route(catalog, names):
+    """Internal requests have no fiscal destination; scope to selected projects."""
+    if not isinstance(names, list) or not names:
+        raise ValueError("Selecione pelo menos um projeto.")
+    selected = [resolve_project(catalog, name) for name in names]
+    if any(p is None for p in selected):
+        raise ValueError("Projeto não identificado.")
+    modes = {p.protheus_enabled for p in selected}
+    if len(modes) != 1:
+        raise ValueError("Não misture projetos com e sem integração Protheus na mesma solicitação.")
+    if modes == {True}:
+        return "protheus", resolve_destination(catalog, names)
+    if len({p.fazenda_id for p in selected}) != 1:
+        raise ValueError("Selecione apenas projetos da mesma fazenda para a solicitação interna.")
+    return "internal", ("internal", frozenset(normalize(p.nome) for p in selected))
+
+
 def number(value):
     try:
         result = Decimal(str(value if value is not None else 0))
@@ -106,7 +123,9 @@ def consolidate_open_apps(apps, catalog, route):
             plantation = entry.get("plantation") or {}
             farm = plantation.get("farm") or {}
             project = resolve_project(catalog, plantation.get("farm_name"), farm.get("id"))
-            if destination(project) == route:
+            matches = (project is not None and not project.protheus_enabled and normalize(project.nome) in route[1]
+                       if route[0] == "internal" else destination(project) == route)
+            if matches:
                 area += max(Decimal(0), number(entry.get("sought_area")) - number(entry.get("applied_area")))
         if area <= 0:
             continue

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase, TestCase
 
 from .models import EmailAberturaST, Fazenda, Projeto, TiposAtividadeEmails
-from .pre_st_config import consolidate_open_apps, resolve_destination, pre_st_email_recipients
+from .pre_st_config import consolidate_open_apps, resolve_destination, pre_st_email_recipients, resolve_request_route
 
 
 def project(name, farmbox_id, filial, armazem, enabled=True, fazenda_id=None):
@@ -44,6 +44,23 @@ class PreStConfigTests(SimpleTestCase):
             with self.assertRaises(ValueError):
                 resolve_destination(self.catalog, names)
 
+
+
+class InternalPreStTests(SimpleTestCase):
+    def test_internal_scope_and_mixed_modes(self):
+        a = project("Projeto A", 1, "", "", False, fazenda_id=10)
+        b = project("Projeto B", 2, "", "", False, fazenda_id=10)
+        c = project("Projeto C", 3, "", "", False, fazenda_id=11)
+        d = project("Projeto D", 4, "0206", "06", True, fazenda_id=10)
+        catalog = [a, b, c, d]
+        mode, route = resolve_request_route(catalog, ["A"])
+        self.assertEqual(mode, "internal")
+        rows = consolidate_open_apps([ap("A", 1, 10), ap("B", 2, 10),
+                                     ap("C", 3, 10), ap("D", 4, 10)], catalog, route)
+        self.assertEqual(rows[0]["totalQuantityOpen"], 16.0)
+        for names in (["A", "C"], ["A", "D"], ["Unknown"]):
+            with self.assertRaises(ValueError):
+                resolve_request_route(catalog, names)
 
 
 class PreStEmailRecipientsTests(TestCase):

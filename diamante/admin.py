@@ -5648,6 +5648,7 @@ class StProtheusIntegrationAdmin(admin.ModelAdmin):
 
     list_display = (
         "st_numero",
+        "get_request_origin",
         "get_data",
         "st_fazenda",
         "get_ap_numbers",
@@ -5743,6 +5744,10 @@ class StProtheusIntegrationAdmin(admin.ModelAdmin):
             },
         ),
     )
+
+    @admin.display(description="Origem da solicitação")
+    def get_request_origin(self, obj):
+        return "Interna" if isinstance(obj.app, dict) and obj.app.get("request_mode") == "internal" else "Protheus"
 
     @admin.display(description="APs")
     def get_ap_numbers(self, obj):

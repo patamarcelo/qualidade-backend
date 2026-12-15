@@ -8923,10 +8923,10 @@ class StViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="open-requirements")
     def open_requirements(self, request):
-        from .pre_st_config import project_catalog, resolve_destination, current_requirements
+        from .pre_st_config import project_catalog, resolve_request_route, current_requirements
         catalog = project_catalog()
         try:
-            route = resolve_destination(catalog, request.query_params.getlist("projeto"))
+            _, route = resolve_request_route(catalog, request.query_params.getlist("projeto"))
             return Response(current_requirements(catalog, route))
         except ValueError as exc:
             return Response({"msg": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -8973,18 +8973,33 @@ class StViewSet(viewsets.ModelViewSet):
                 }
                 return Response(response, status=status.HTTP_208_ALREADY_REPORTED)
             # The browser is not authoritative for either destination or consolidated stock.
-            from .pre_st_config import project_catalog, resolve_destination, current_requirements, pre_st_email_recipients
+            from .pre_st_config import project_catalog, resolve_request_route, current_requirements, pre_st_email_recipients, number, normalize
             if not isinstance(req_data, dict):
                 return Response({"msg": "Dados da Pré-ST inválidos."}, status=status.HTTP_400_BAD_REQUEST)
             try:
                 catalog = project_catalog()
-                route = resolve_destination(catalog, req_data.get("Projeto"))
-                _, filial, armazem = route
-                req_data["fazendaDestino"] = filial
-                req_data["armazemDestino"] = armazem
+                mode, route = resolve_request_route(catalog, req_data.get("Projeto"))
+                requested_mode = request.data.get("request_mode", "protheus")
+                if requested_mode != mode:
+                    raise ValueError("O modo da solicitação não corresponde à configuração atual dos projetos. Atualize a página.")
+                generate_pre_st = mode == "protheus"
+                req_data.pop("request_mode", None)
+                req_data["fazendaDestino"] = route[1] if generate_pre_st else ""
+                req_data["armazemDestino"] = route[2] if generate_pre_st else ""
                 req_data["produtosGeral"] = current_requirements(catalog, route)
                 if not req_data.get("Ap") or not req_data.get("produtos"):
                     raise ValueError("Selecione as aplicações e os insumos da Pré-ST.")
+                if not generate_pre_st:
+                    aps = req_data["Ap"]
+                    products = req_data["produtos"]
+                    if not isinstance(aps, list) or any(not isinstance(a, str) or not a.strip() for a in aps):
+                        raise ValueError("Aplicações inválidas.")
+                    if not isinstance(products, list) or any(
+                        not isinstance(p, dict) or not str(p.get("insumo") or "").strip()
+                        or p.get("inputId") is None or normalize(p.get("inputType")) == "operacao"
+                        or number(p.get("quantidade")) <= 0 for p in products
+                    ):
+                        raise ValueError("Informe insumos válidos e quantidades positivas.")
             except ValueError as exc:
                 return Response({"msg": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
             except Exception:
@@ -8995,6 +9010,28 @@ class StViewSet(viewsets.ModelViewSet):
             })
             image_serializer.is_valid(raise_exception=True)
             pre_st_image_url = image_serializer.validated_data["pre_st_image_url"]
+
+            if not generate_pre_st:
+                # Return before any external request, recipient lookup or email construction.
+                # A database PK suffix prevents collisions even for concurrent requests.
+                req_data["request_mode"] = "internal"
+                now = timezone.now()
+                with transaction.atomic():
+                    st = StProtheusIntegration.objects.create(
+                        st_fazenda=req_data["Projeto"][0], app=req_data,
+                        pre_st_image_url=pre_st_image_url,
+                        integracao_ativa=False,
+                        status_fluxo=StProtheusIntegration.STATUS_CONCLUIDA,
+                        concluido_em=now,
+                    )
+                    st.st_numero = f"INT-{timezone.localtime(now):%Y%m%d%H%M%S}-{st.pk}"
+                    st.save(update_fields=["st_numero", "modificado"])
+                return Response({
+                    "msg": "Solicitação interna registrada com sucesso.",
+                    "st_number": st.st_numero, "st_id": st.pk,
+                    "sent_by_email": "Não", "request_mode": "internal",
+                    "dados_recebidos": req_data,
+                }, status=status.HTTP_201_CREATED)
 
             st_id = None
             # should change after receive from protheus'api
