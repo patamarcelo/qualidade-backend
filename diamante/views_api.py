@@ -9013,10 +9013,15 @@ class StViewSet(viewsets.ModelViewSet):
 
             if not generate_pre_st:
                 # Return before any external request, recipient lookup or email construction.
-                # A database PK suffix prevents collisions even for concurrent requests.
                 req_data["request_mode"] = "internal"
                 now = timezone.now()
+                minute_code = timezone.localtime(now).strftime("%Y%m%d%H%M")
                 with transaction.atomic():
+                    # Serialize internal numbering within the same minute on PostgreSQL.
+                    # Keep the short code normally; only collisions need a PK suffix.
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [int(minute_code)])
+                    duplicate = StProtheusIntegration.objects.filter(st_numero=minute_code).exists()
                     st = StProtheusIntegration.objects.create(
                         st_fazenda=req_data["Projeto"][0], app=req_data,
                         pre_st_image_url=pre_st_image_url,
@@ -9024,7 +9029,7 @@ class StViewSet(viewsets.ModelViewSet):
                         status_fluxo=StProtheusIntegration.STATUS_CONCLUIDA,
                         concluido_em=now,
                     )
-                    st.st_numero = f"INT-{timezone.localtime(now):%Y%m%d%H%M%S}-{st.pk}"
+                    st.st_numero = f"{minute_code}-{st.pk}" if duplicate else minute_code
                     st.save(update_fields=["st_numero", "modificado"])
                 return Response({
                     "msg": "Solicitação interna registrada com sucesso.",
