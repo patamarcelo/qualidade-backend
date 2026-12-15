@@ -7484,7 +7484,39 @@ class FarmStockPendingAdmin(FarmStockReadOnlyAdmin):
     list_filter = ("warehouse", "state")
 
 
-from diamante.models import ProtheusIntegrationEvent
+from diamante.models import ProtheusIntegrationEvent, FarmStockReceipt, FarmStockReceiptItem
+
+
+FISCAL_RECONCILIATION_LABELS = {
+    'reconciled': ('Conciliado', '#237344'),
+    'not_imported': ('Não importado', '#64748b'),
+    'unassigned': ('Sem destino', '#a15c00'),
+    'pending': ('Aguardando conferência', '#a15c00'),
+    'partial': ('Parcial', '#a15c00'),
+    'review': ('Divergência / revisão', '#b32626'),
+    'not_applicable': ('Não se aplica', '#64748b'),
+}
+
+
+class ProtheusReconciliationFilter(admin.SimpleListFilter):
+    title = 'Conciliação no almoxarifado'
+    parameter_name = 'stock_reconciliation'
+
+    def lookups(self, request, model_admin):
+        return (('yes', 'Conciliado'), ('no', 'Não conciliado'),
+                ('not_imported', 'Não importado'), ('unassigned', 'Sem destino'),
+                ('pending', 'Aguardando conferência'), ('partial', 'Parcial'),
+                ('review', 'Divergência / revisão'), ('not_applicable', 'Não se aplica'))
+
+    def queryset(self, request, queryset):
+        value = self.value()
+        if value == 'yes':
+            return queryset.filter(stock_reconciliation_state='reconciled')
+        if value == 'no':
+            return queryset.filter(event_type='nf_received').exclude(stock_reconciliation_state='reconciled')
+        if value in FISCAL_RECONCILIATION_LABELS:
+            return queryset.filter(stock_reconciliation_state=value)
+        return queryset
 
 
 class ProtheusDestinationFilter(admin.SimpleListFilter):
@@ -7505,20 +7537,82 @@ class ProtheusDestinationFilter(admin.SimpleListFilter):
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
     ordering = ("-received_at", "-pk")
-    list_display = ("received_at_formatted", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status")
-    list_filter = (ProtheusDestinationFilter, "event_type", "status", "received_at", "origin_branch")
+    list_display = ("received_at_formatted", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status", "stock_destination", "stock_reconciliation")
+    list_filter = (ProtheusReconciliationFilter, ProtheusDestinationFilter, "event_type", "status", "received_at", "origin_branch")
     search_fields = ("document", "origin_branch", "body_sha256", "payload__icontains")
     date_hierarchy = "received_at"
     readonly_fields = ("event_type", "received_at", "completed_at", "document", "origin_branch",
-                       "content_type", "body_sha256", "raw_body", "payload_tree", "enriched_tree", "result_tree", "status")
+                       "content_type", "body_sha256", "raw_body", "payload_tree", "enriched_tree", "result_tree", "status", "stock_reconciliation", "stock_destination", "stock_receipt_details")
     fieldsets = (
         ("Identificação", {"fields": ("event_type", "received_at", "completed_at", "document", "origin_branch", "status")}),
+        ("Conciliação no almoxarifado", {"fields": ("stock_reconciliation", "stock_destination", "stock_receipt_details")}),
         ("Payload recebido — antes das verificações", {"fields": ("payload_tree",)}),
         ("Payload enriquecido — inclui sucessos e falhas", {"fields": ("enriched_tree",)}),
         ("Resultado do processamento", {"fields": ("result_tree",)}),
         ("Corpo bruto original", {"fields": ("content_type", "body_sha256", "raw_body"), "classes": ("collapse",)}),
     )
     list_per_page = 50
+
+    def get_queryset(self, request):
+        qs = super().get_queryset(request)
+        receipts = FarmStockReceipt.objects.filter(event_id=OuterRef("pk"))
+        items = FarmStockReceiptItem.objects.filter(receipt__event_id=OuterRef("pk"))
+        # A completed fiscal callback or a suggested product alone never proves physical receipt.
+        # Check every line of every destination, including the actual ledger entry.
+        invalid_received = items.filter(receipt__status="received").filter(
+            Q(confirmed_at__isnull=True) | Q(product_id__isnull=True) |
+            Q(expected_quantity__isnull=True) | Q(received_quantity__isnull=True) |
+            Q(expected_quantity__lte=0) | Q(movement_id__isnull=True) |
+            Q(movement__reversal__isnull=False) |
+            ~Q(received_quantity=F("expected_quantity")) |
+            ~Q(movement__quantity=F("received_quantity")) |
+            ~Q(movement__product_id=F("product_id")) |
+            ~Q(movement__warehouse_id=F("receipt__warehouse_id")) |
+            ~Q(movement__unit=F("unit")) | ~Q(movement__kind="entry")
+        )
+        qs = qs.annotate(stock_has_receipts=Exists(receipts),
+            stock_has_review=Exists(receipts.filter(status="review")),
+            stock_has_unassigned=Exists(receipts.filter(Q(warehouse_id__isnull=True) | Q(status="unassigned"))),
+            stock_has_partial=Exists(receipts.filter(status="partial")),
+            stock_has_pending=Exists(receipts.filter(status="pending")),
+            stock_has_open=Exists(receipts.exclude(status="received")),
+            stock_has_empty=Exists(receipts.filter(items__isnull=True)),
+            stock_has_invalid=Exists(invalid_received),
+            stock_has_confirmed=Exists(items.filter(confirmed_at__isnull=False)))
+        return qs.annotate(stock_reconciliation_state=Case(
+            When(~Q(event_type="nf_received"), then=Value("not_applicable")),
+            When(stock_has_receipts=False, then=Value("not_imported")),
+            When(Q(stock_has_review=True) | Q(stock_has_empty=True) | Q(stock_has_invalid=True), then=Value("review")),
+            When(stock_has_unassigned=True, then=Value("unassigned")),
+            When(Q(stock_has_partial=True) | Q(stock_has_open=True, stock_has_confirmed=True), then=Value("partial")),
+            When(stock_has_pending=True, then=Value("pending")),
+            When(stock_has_open=True, then=Value("review")),
+            default=Value("reconciled"), output_field=CharField(),
+        )).prefetch_related(models.Prefetch("stock_receipts",
+            queryset=FarmStockReceipt.objects.select_related("warehouse__fazenda").order_by("pk")))
+
+    @admin.display(description="Conciliação", ordering="stock_reconciliation_state")
+    def stock_reconciliation(self, obj):
+        label, color = FISCAL_RECONCILIATION_LABELS.get(
+            obj.stock_reconciliation_state, FISCAL_RECONCILIATION_LABELS["review"])
+        return format_html('<strong style="color:{}">{}</strong>', color, label)
+
+    @admin.display(description="Almoxarifado efetivo")
+    def stock_destination(self, obj):
+        labels = {f"{r.warehouse.fazenda.nome} / {r.warehouse.name}" if r.warehouse_id
+                  else "Sem destino" for r in obj.stock_receipts.all()}
+        return "; ".join(sorted(labels)) or "—"
+
+    @admin.display(description="Itens conferidos / entradas")
+    def stock_receipt_details(self, obj):
+        # Detail view only: one query for the complete list of fiscal lines.
+        items = list(FarmStockReceiptItem.objects.filter(receipt__event=obj))
+        if not items:
+            return "—"
+        confirmed = sum(i.confirmed_at is not None for i in items)
+        mapped = sum(i.product_id is not None for i in items)
+        posted = sum(i.movement_id is not None for i in items)
+        return f"{confirmed}/{len(items)} conferidos · {mapped}/{len(items)} vinculados a produtos · {posted}/{len(items)} com entrada registrada"
 
     @admin.display(description="Recebido em", ordering="received_at", empty_value="—")
     def received_at_formatted(self, obj):
