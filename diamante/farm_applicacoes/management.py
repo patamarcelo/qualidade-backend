@@ -1,4 +1,5 @@
 """Read-only management API; deny by default and enforce project scope server-side."""
+import logging
 from firebase_admin import auth
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
@@ -8,6 +9,42 @@ from diamante.models import Projeto, Plantio
 from .services import operational_id
 from qualidade_project.mongo_api import conect_mongo_db
 from .firebase import get_farm_firebase_app
+
+logger = logging.getLogger(__name__)
+
+
+def progression_author_names(applications):
+    """Resolve legacy author UIDs only within the already authorized response."""
+    pending = {}
+    for application in applications:
+        for progress in application.get("progresses") or []:
+            uid = progress.get("created_by")
+            if (progress.get("source") == "farmapplicacoes" and not progress.get("created_by_name")
+                    and isinstance(uid, str) and 0 < len(uid) <= 128):
+                pending.setdefault(uid, []).append(progress)
+    uids = list(pending)
+    if not uids:
+        return
+    for start in range(0, len(uids), 100):
+        try:
+            users = auth.get_users([auth.UidIdentifier(uid) for uid in uids[start:start + 100]],
+                                   app=get_farm_firebase_app()).users
+        except Exception:
+            logger.warning("Não foi possível consultar autores de progressões.", exc_info=True)
+            continue
+        for user in users:
+            name = user.display_name or next((p.display_name for p in user.provider_data if p.display_name), None)
+            if isinstance(name, str) and name.strip():
+                for progress in pending.get(user.uid, []):
+                    progress["created_by_name"] = name.strip()
+
+
+def application_action_response(result):
+    application = result.get("application")
+    if isinstance(application, dict):
+        progression_author_names([application])
+    return Response(result)
+
 
 CLAIMS = ("canAccessFarmApplicacoes", "canExecuteFarmApplicacoes", "canEditFarmApplicacoes", "canCloseFarmApplicacoes", "canCancelFarmApplicacoes")
 
@@ -87,6 +124,7 @@ def applications(request, project_id):
                   "plantations.plantation.plot.geo_points": 0}).sort("date", -1).limit(200))
     finally:
         collection.database.client.close()
+    progression_author_names(rows)
     return Response({"applications": rows, "limit": 200})
 
 
@@ -232,11 +270,12 @@ def application_action(request, project_id, application_id):
         if type(storage) is not int or storage >= 0 or not FarmWarehouse.objects.filter(pk=-storage, fazenda_id=project.fazenda_id, project_links__projeto=project).exists():
             raise ValidationError("Almoxarifado inválido ou inativo.")
         data["_validated_storage_id"] = storage
-    data["_farm_actor"] = {"id": None, "name": actor.display_name or None,
+    actor_name = actor.display_name or next((p.display_name for p in actor.provider_data if p.display_name), None)
+    data["_farm_actor"] = {"id": None, "name": actor_name,
                            "email": actor.email or None, "username": None, "crea": None,
                            "farm_uid": actor.uid}
     if data.get("action") in ("register_movement", "delete_movement"):
-        return Response(mutate_application(project.nome, app_id, data, actor.uid))
+        return application_action_response(mutate_application(project.nome, app_id, data, actor.uid))
     from django.db import transaction
     from diamante.models import FarmStockPending
     from .execution import Conflict
@@ -244,7 +283,8 @@ def application_action(request, project_id, application_id):
         Projeto.objects.select_for_update().get(pk=project.pk)
         if FarmStockPending.objects.filter(projeto=project, application_id=app_id, state="pending").exists():
             raise Conflict("Recupere a movimentação de estoque pendente antes de alterar esta AP.")
-        return Response(mutate_application(project.nome, app_id, data, actor.uid))
+        result = mutate_application(project.nome, app_id, data, actor.uid)
+    return application_action_response(result)
 
 
 @api_view(["GET"])
