@@ -171,6 +171,25 @@ def reopen(request, receipt_id):
         request.data.get("expected_confirmations")), True))
 
 
+def accessible_pending_receipts(allowed):
+    """One receipt per physical destination, even for shared warehouses."""
+    warehouses = FarmWarehouseProject.objects.filter(
+        projeto_id__in=allowed.values("pk"), active=True,
+        warehouse__active=True, warehouse__fazenda_id=F("projeto__fazenda_id"),
+    ).values("warehouse_id")
+    return FarmStockReceipt.objects.filter(
+        warehouse_id__in=warehouses, status__in=("pending", "partial"))
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def global_pending_count(request):
+    _, allowed = access(request)
+    pending = accessible_pending_receipts(allowed)
+    return Response({"count": pending.count()})
+
+
 @api_view(["GET"])
 @authentication_classes([])
 @permission_classes([AllowAny])
