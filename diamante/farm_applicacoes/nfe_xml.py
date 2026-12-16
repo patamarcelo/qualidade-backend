@@ -1,0 +1,128 @@
+"""Administrative NF-e XML staging, without stock or external side effects."""
+import hashlib
+import re
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
+from xml.etree.ElementTree import ParseError
+from django.db import transaction, connection
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+from diamante.models import FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse, FarmWarehouseProject, ProtheusIntegrationEvent
+from .receipt_services import code, decimal_value
+
+NS = {"n": "http://www.portalfiscal.inf.br/nfe"}
+MAX_XML = 1024 * 1024
+XML_SOURCE = "manual_nfe_xml"
+
+
+def read_upload(upload):
+    if upload is None or upload.size > MAX_XML:
+        raise ValidationError("Selecione um XML de até 1 MB.")
+    return upload.read(MAX_XML + 1)
+
+
+def parse_xml(raw):
+    if not raw or len(raw) > MAX_XML:
+        raise ValidationError("XML vazio ou maior que 1 MB.")
+    try:
+        root = ElementTree.fromstring(raw, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        raw.decode("utf-8-sig")
+    except (ParseError, DefusedXmlException, UnicodeError, ValueError):
+        raise ValidationError("XML inválido ou não permitido.")
+    def get(node, path):
+        return (node.findtext(path, default="", namespaces=NS) or "").strip()
+    if root.tag != "{"+NS["n"]+"}nfeProc" or root.get("versao") != "4.00":
+        raise ValidationError("Envie o XML processado da NF-e 4.00 (nfeProc).")
+    notes = root.findall("n:NFe/n:infNFe", NS)
+    protocols = root.findall("n:protNFe/n:infProt", NS)
+    if len(notes) != 1 or len(protocols) != 1:
+        raise ValidationError("Esperada exatamente uma NF-e e um protocolo.")
+    n, p = notes[0], protocols[0]
+    key = get(p, "n:chNFe")
+    if not re.fullmatch(r"[0-9]{44}", key) or n.get("Id") != "NFe"+key:
+        raise ValidationError("Chave de acesso inconsistente.")
+    digits = sum(int(d)*(2+i%8) for i,d in enumerate(reversed(key[:-1])))
+    if int(key[-1]) != (11-digits%11 if digits%11 > 1 else 0):
+        raise ValidationError("Dígito verificador da chave inválido.")
+    doc = get(n, "n:ide/n:nNF")
+    series = get(n, "n:ide/n:serie")
+    issuer = get(n, "n:emit/n:CNPJ")
+    if (not re.fullmatch(r"[0-9]{1,9}", doc) or not re.fullmatch(r"[0-9]{1,3}", series)
+            or issuer != key[6:20] or doc.zfill(9) != key[25:34] or series.zfill(3) != key[22:25]
+            or key[20:22] != "55" or get(n,"n:ide/n:mod") != "55"):
+        raise ValidationError("Identificação fiscal inconsistente.")
+    if (get(n,"n:ide/n:tpAmb") != "1" or get(p,"n:tpAmb") != "1"
+            or get(p,"n:cStat") != "100" or not get(p,"n:nProt")
+            or get(n,"n:ide/n:finNFe") != "1"):
+        raise ValidationError("NF-e normal de produção com protocolo de autorização obrigatório.")
+    rows = []
+    seen = set()
+    for det in n.findall("n:det", NS):
+        index = det.get("nItem", "")
+        if not re.fullmatch(r"[0-9]{1,3}", index) or not int(index) or int(index) in seen:
+            raise ValidationError("Índice fiscal inválido ou repetido.")
+        seen.add(int(index))
+        qty = decimal_value(get(det,"n:prod/n:qCom"), "Quantidade")
+        value = decimal_value(get(det,"n:prod/n:vProd"), "Valor")
+        fiscal_unit = get(det,"n:prod/n:uCom").upper()
+        unit = {"L":"l","KG":"kg","UN":"un"}.get(fiscal_unit, "")
+        if qty <= 0:
+            raise ValidationError("Quantidade deve ser positiva.")
+        rows.append(dict(item_index=int(index), protheus_code=code(get(det,"n:prod/n:cProd"),"Produto",80),
+            description=code(get(det,"n:prod/n:xProd"),"Descrição",300), fiscal_quantity=str(qty),
+            fiscal_value=str(value), unit=unit, fiscal_unit=fiscal_unit, cfop=get(det,"n:prod/n:CFOP")))
+    if not rows:
+        raise ValidationError("NF-e sem produtos.")
+    return dict(access_key=key, document=str(int(doc)), series=str(int(series)), issuer_cnpj=issuer,
+        issuer=get(n,"n:emit/n:xNome"), recipient=get(n,"n:dest/n:xNome"),
+        recipient_tax_id=get(n,"n:dest/n:CNPJ") or get(n,"n:dest/n:CPF"),
+        issued_at=get(n,"n:ide/n:dhEmi"), protocol=get(p,"n:nProt"),
+        total=str(decimal_value(get(n,"n:total/n:ICMSTot/n:vNF"),"Total NF")),
+        items=rows, sha256=hashlib.sha256(raw).hexdigest())
+
+
+def document_filter(document):
+    return r"^0*" + str(int(document)) + r"$"
+
+
+@transaction.atomic
+def import_xml(raw, warehouse_id, origin_branch, reason, actor_uid):
+    data = parse_xml(raw)
+    origin = code(origin_branch, "Filial de origem Protheus", 40)
+    reason = code(reason, "Justificativa do destino e da importação", 1000)
+    from .receipt_services import lock_fiscal_imports
+    lock_fiscal_imports()
+    # Legacy callbacks do not consistently contain the access key. Fail closed
+    # on any matching number, even across branches, until an admin reconciles it.
+    pattern = document_filter(data["document"])
+    if (ProtheusIntegrationEvent.objects.filter(document__regex=pattern).exists()
+            or FarmStockReceipt.objects.filter(document__regex=pattern).exists()
+            or ProtheusIntegrationEvent.objects.filter(payload__access_key=data["access_key"]).exists()):
+        raise ValidationError("Já existe evento ou recebimento com esta NF. Revise a conciliação; nenhuma duplicata foi criada.")
+    warehouse = FarmWarehouse.objects.select_for_update().filter(pk=warehouse_id, active=True).first()
+    if not warehouse or not warehouse.filial or not warehouse.armazem:
+        raise ValidationError("Selecione almoxarifado ativo com filial e armazém cadastrados.")
+    if not FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True,
+            projeto__fazenda_id=warehouse.fazenda_id, projeto__farm_applicacoes_enabled=True).exists():
+        raise ValidationError("Almoxarifado sem projeto ativo vinculado.")
+    payload = dict(data, source=XML_SOURCE, filial_origem=origin, itens=[
+        dict(row, produto=row["protheus_code"], produto_desc=row["description"],
+             nf_doc=data["document"], nf_serie=data["series"], filial_destino=warehouse.filial,
+             armazem_destino=warehouse.armazem, nf_quantidade=row["fiscal_quantity"], nf_valor=row["fiscal_value"])
+        for row in data["items"]])
+    event = ProtheusIntegrationEvent.objects.create(event_type="nf_received", status="completed",
+        completed_at=timezone.now(), document=data["document"], origin_branch=origin,
+        content_type="application/xml", body_sha256=data["sha256"], raw_body=raw.decode("utf-8-sig"),
+        payload=payload, result={"source":XML_SOURCE,"authorization_verified_online":False,"actor":actor_uid})
+    receipt = FarmStockReceipt.objects.create(event=event, warehouse=warehouse, document=data["document"],
+        series=data["series"], origin_branch=origin, destination_branch=warehouse.filial,
+        destination_storage=warehouse.armazem, status="pending",
+        destination_audit=[{"action":"xml_import","actor":actor_uid,"at":timezone.now().isoformat(),
+            "warehouse_id":warehouse.pk,"reason":reason,"access_key":data["access_key"]}])
+    for row in data["items"]:
+        FarmStockReceiptItem.objects.create(receipt=receipt, item_index=row["item_index"],
+            protheus_code=row["protheus_code"], description=row["description"],
+            fiscal_quantity=row["fiscal_quantity"], fiscal_value=row["fiscal_value"],
+            expected_quantity=row["fiscal_quantity"] if row["unit"] else None,
+            unit=row["unit"], source=row)
+    return receipt

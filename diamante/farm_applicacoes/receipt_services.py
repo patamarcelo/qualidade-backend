@@ -3,10 +3,10 @@ import json
 from uuid import uuid4
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-from django.db import transaction, IntegrityError
+from django.db import transaction, IntegrityError, connection
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
-from diamante.models import FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse, Defensivo, FarmStockMovement, FarmStockBalance, FarmWarehouseProject
+from diamante.models import ProtheusIntegrationEvent, FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse, Defensivo, FarmStockMovement, FarmStockBalance, FarmWarehouseProject
 from .services import UNITS
 
 
@@ -79,10 +79,20 @@ def suggest_product(item):
     return matches[0] if len(matches) == 1 else None
 
 
+def lock_fiscal_imports():
+    # Serialize manual and callback staging in PostgreSQL, including absent rows.
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [741852963])
+
+
 @transaction.atomic
 def import_event(event, actor_uid):
     if event.event_type != "nf_received" or event.status != "completed":
         raise ValidationError("Selecione um evento de recebimento fiscal processado.")
+    lock_fiscal_imports()
+    if isinstance(event.payload, dict) and event.payload.get("source") == "manual_nfe_xml":
+        raise ValidationError("XML manual já possui recebimento próprio.")
     payload = event.enriched_payload or event.payload
     if not isinstance(payload, dict) or not isinstance(payload.get("itens"), list) or not payload["itens"]:
         raise ValidationError("Evento sem itens fiscais válidos.")
@@ -101,6 +111,11 @@ def import_event(event, actor_uid):
     result = []
     for key, items in sorted(groups.items()):
         fields = dict(zip(("document", "series", "origin_branch", "destination_branch", "destination_storage"), key))
+        document = key[0]
+        if document.isascii() and document.isdigit():
+            if FarmStockReceipt.objects.filter(document__regex=r"^0*" + str(int(document)) + r"$",
+                    event__payload__source="manual_nfe_xml").exists():
+                raise ValidationError("NF já importada por XML. Conciliação administrativa necessária.")
         warehouse = FarmWarehouse.objects.filter(filial=key[3], armazem=key[4], active=True).first()
         receipt, created = FarmStockReceipt.objects.get_or_create(**fields, defaults={
             "event": event, "warehouse": warehouse,
@@ -136,6 +151,8 @@ def redirect_receipt(receipt_id, warehouse_id, actor_uid, reason, permanent=Fals
     if not FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True,
             projeto__fazenda_id=warehouse.fazenda_id, projeto__farm_applicacoes_enabled=True).exists():
         raise ValidationError("Destino sem projeto ativo vinculado.")
+    if permanent and receipt.event.payload.get("source") == "manual_nfe_xml":
+        raise ValidationError("XML não comprova vínculo fiscal permanente.")
     if permanent:
         if (warehouse.filial or warehouse.armazem) and (warehouse.filial, warehouse.armazem) != (receipt.destination_branch, receipt.destination_storage):
             raise ValidationError("Almoxarifado já possui outro vínculo fiscal. Revise o cadastro.")

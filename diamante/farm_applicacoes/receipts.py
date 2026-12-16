@@ -1,7 +1,7 @@
 """Manual fiscal receipt pilot, scoped to authorized projects."""
 from uuid import uuid4
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
@@ -114,8 +114,14 @@ def confirm(request, project_id, receipt_id):
         if receipt.status not in ("pending", "partial", "review"):
             raise ValidationError("Recebimento indisponível para conferência.")
         # Cancellation handling is not automated in the pilot. Block known later cancellations.
-        if ProtheusIntegrationEvent.objects.filter(event_type="nf_deleted", document=receipt.document,
-                origin_branch=receipt.origin_branch, received_at__gte=receipt.event.received_at).exists():
+        cancellations = ProtheusIntegrationEvent.objects.filter(event_type="nf_deleted")
+        if receipt.event.payload.get("source") == "manual_nfe_xml":
+            from .nfe_xml import document_filter
+            cancellations = cancellations.filter(document__regex=document_filter(receipt.document))
+        else:
+            cancellations = cancellations.filter(document=receipt.document,
+                origin_branch=receipt.origin_branch, received_at__gte=receipt.event.received_at)
+        if cancellations.exists():
             raise ValidationError("Existe evento de cancelamento para esta NF. Solicite revisão administrativa.")
         item = receipt.items.filter(pk=request.data.get("item_id")).first()
         if item is None or item.confirmed_at is not None:
@@ -172,3 +178,29 @@ def pending_count(request, project_id):
     _, _, warehouses = project_scope(request, project_id)
     return Response({"count": FarmStockReceipt.objects.filter(warehouse_id__in=warehouses,
         status__in=("pending", "partial")).count()})
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def xml_preview(request):
+    administrator(request)
+    from .nfe_xml import parse_xml, read_upload
+    return Response(parse_xml(read_upload(request.FILES.get("xml"))))
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def xml_import(request):
+    actor = administrator(request)
+    from .nfe_xml import import_xml, read_upload
+    if request.data.get("confirm") not in (True, "true"):
+        raise ValidationError("Confirme o destino e a importação.")
+    try:
+        warehouse_id = int(request.data.get("warehouse_id"))
+    except (TypeError, ValueError):
+        raise ValidationError("Almoxarifado inválido.")
+    receipt = import_xml(read_upload(request.FILES.get("xml")), warehouse_id,
+        request.data.get("origin_branch"), request.data.get("reason"), actor.uid)
+    return Response(serialize(receipt, True), status=201)

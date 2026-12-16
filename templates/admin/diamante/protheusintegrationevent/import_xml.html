@@ -1,0 +1,17 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p><a href="{% url 'admin:diamante_protheusintegrationevent_changelist' %}">Voltar aos eventos fiscais</a></p>
+<p>A importação registra a NF para conferência física, sem movimentar estoque. O protocolo informado no XML não constitui consulta à SEFAZ.</p>
+{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+{% if preview and form %}
+<h2>NF {{ preview.document }} / série {{ preview.series }}</h2>
+<p>Chave: {{ preview.access_key }}<br>Emitente: {{ preview.issuer }} ({{ preview.issuer_cnpj }})<br>Destinatário: {{ preview.recipient }} ({{ preview.recipient_tax_id }})<br>Emissão: {{ preview.issued_at }}<br>Protocolo: {{ preview.protocol }}<br>Total: R$ {{ preview.total }}</p>
+<table><thead><tr><th>Código</th><th>Produto</th><th>Quantidade</th><th>Unidade</th><th>Valor</th></tr></thead><tbody>
+{% for item in preview.items %}<tr><td>{{ item.protheus_code }}</td><td>{{ item.description }}</td><td>{{ item.fiscal_quantity }}</td><td>{{ item.fiscal_unit }}</td><td>{{ item.fiscal_value }}</td></tr>{% endfor %}
+</tbody></table>
+<p>Os produtos serão vinculados durante a conferência. Unidades não reconhecidas permanecem bloqueadas.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="stage" value="confirm">{{ form.as_p }}<input type="submit" value="Importar NF-e"></form>
+{% else %}
+<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ upload.as_p }}<input type="submit" value="Pré-visualizar XML"></form>
+{% endif %}
+{% endblock %}

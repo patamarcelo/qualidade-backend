@@ -1,0 +1,5 @@
+{% extends "admin/change_list.html" %}
+{% block object-tools-items %}
+{% if request.user.is_superuser %}<li><a href="{% url 'admin:diamante_protheusintegrationevent_import_xml' %}" class="addlink">Importar XML NF-e</a></li>{% endif %}
+{{ block.super }}
+{% endblock %}

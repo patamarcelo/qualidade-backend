@@ -7541,6 +7541,13 @@ class ProtheusDestinationFilter(admin.SimpleListFilter):
 
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
+    change_list_template = 'admin/diamante/protheusintegrationevent/change_list.html'
+
+    def get_urls(self):
+        from .farm_applicacoes.nfe_admin import xml_import_view
+        return [path('import-xml/', self.admin_site.admin_view(lambda request: xml_import_view(self, request)),
+            name='diamante_protheusintegrationevent_import_xml')] + super().get_urls()
+
     ordering = ("-received_at", "-pk")
     list_display = ("received_at_formatted", "event_type", "document", "origin_branch", "destinations", "item_count", "integration_errors", "status", "stock_destination", "stock_reconciliation")
     list_filter = (ProtheusReconciliationFilter, ProtheusDestinationFilter, "event_type", "status", "received_at", "origin_branch")
