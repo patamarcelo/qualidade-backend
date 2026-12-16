@@ -1,17 +1,50 @@
 {% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrastyle %}{{ block.super }}
+<style>
+.nfe-import{max-width:1120px;margin:12px auto 32px;padding:0 12px}
+.nfe-import .card{border-radius:6px;margin-bottom:18px}
+.nfe-import .card-header{font-weight:600}
+.nfe-import .meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px}
+.nfe-import .meta small{display:block;color:#667085;font-weight:600}
+.nfe-import .meta div{overflow-wrap:anywhere}
+.nfe-import .form-control{max-width:100%;width:100%}
+.nfe-import label{font-weight:600}
+.nfe-import .helptext{display:block;color:#667085;font-size:.85rem;margin-top:5px}
+.nfe-import .errorlist{color:#b91c1c}
+.nfe-import .table td,.nfe-import .table th{padding:.7rem .9rem;vertical-align:middle}
+@media(max-width:680px){.nfe-import .meta{grid-template-columns:1fr}}
+</style>
+{% endblock %}
+{% block breadcrumbs %}<div class="row mb-2"><div class="col-sm-7"><h2>Importar XML NF-e</h2></div><div class="col-sm-5"><a class="btn btn-outline-secondary btn-sm float-sm-right" href="{% url 'admin:diamante_protheusintegrationevent_changelist' %}"><i class="fas fa-arrow-left"></i> Eventos fiscais</a></div></div>{% endblock %}
 {% block content %}
-<p><a href="{% url 'admin:diamante_protheusintegrationevent_changelist' %}">Voltar aos eventos fiscais</a></p>
-<p>A importação registra a NF para conferência física, sem movimentar estoque. O protocolo informado no XML não constitui consulta à SEFAZ.</p>
-{% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+<div class="nfe-import">
+<div class="alert alert-info"><i class="fas fa-info-circle"></i> A importação disponibiliza a nota para conferência física, sem alterar o estoque. Não é realizada consulta online à SEFAZ.</div>
+{% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
 {% if preview and form %}
-<h2>NF {{ preview.document }} / série {{ preview.series }}</h2>
-<p>Chave: {{ preview.access_key }}<br>Emitente: {{ preview.issuer }} ({{ preview.issuer_cnpj }})<br>Destinatário: {{ preview.recipient }} ({{ preview.recipient_tax_id }})<br>Emissão: {{ preview.issued_at }}<br>Protocolo: {{ preview.protocol }}<br>Total: R$ {{ preview.total }}</p>
-<table><thead><tr><th>Código</th><th>Produto</th><th>Quantidade</th><th>Unidade</th><th>Valor</th></tr></thead><tbody>
-{% for item in preview.items %}<tr><td>{{ item.protheus_code }}</td><td>{{ item.description }}</td><td>{{ item.fiscal_quantity }}</td><td>{{ item.fiscal_unit }}</td><td>{{ item.fiscal_value }}</td></tr>{% endfor %}
-</tbody></table>
-<p>Os produtos serão vinculados durante a conferência. Unidades não reconhecidas permanecem bloqueadas.</p>
-<form method="post">{% csrf_token %}<input type="hidden" name="stage" value="confirm">{{ form.as_p }}<input type="submit" value="Importar NF-e"></form>
+<div class="card"><div class="card-header d-flex align-items-center"><h3 class="card-title mb-0">NF-e {{ preview.document }} · Série {{ preview.series }}</h3><span class="ml-auto badge badge-info">Pré-visualização</span></div>
+<div class="card-body"><div class="meta">
+<div><small>Emitente</small>{{ preview.issuer }}<br>{{ preview.issuer_cnpj }}</div>
+<div><small>Destinatário</small>{{ preview.recipient }}<br>{{ preview.recipient_tax_id }}</div>
+<div><small>Emissão</small>{{ preview.issued_at }}</div><div><small>Protocolo</small>{{ preview.protocol }}</div>
+<div><small>Chave de acesso</small>{{ preview.access_key }}</div><div><small>Valor total</small><strong class="nfe-money">{{ preview.total }}</strong></div>
+</div></div></div>
+<div class="card"><div class="card-header">Produtos da nota · {{ preview.items|length }} itens</div>
+<div class="table-responsive"><table class="table table-striped table-hover mb-0"><thead><tr><th>Código</th><th>Produto</th><th class="text-right">Quantidade</th><th>Unidade</th><th class="text-right">Valor</th></tr></thead><tbody>
+{% for item in preview.items %}<tr><td>{{ item.protheus_code }}</td><td>{{ item.description }}</td><td class="text-right nfe-qty">{{ item.fiscal_quantity }}</td><td>{{ item.fiscal_unit }}</td><td class="text-right nfe-money">{{ item.fiscal_value }}</td></tr>{% endfor %}
+</tbody></table></div><div class="card-footer text-muted">Os vínculos dos produtos serão definidos durante a conferência física.</div></div>
+<form method="post">{% csrf_token %}<input type="hidden" name="stage" value="confirm">{{ form.token }}{{ form.non_field_errors }}
+<div class="card"><div class="card-header">Destino do recebimento</div><div class="card-body">
+<div class="form-group">{{ form.warehouse.label_tag }}{{ form.warehouse }}{{ form.warehouse.errors }}<small class="helptext">{{ form.warehouse.help_text }}</small></div>
+<div class="form-group">{{ form.origin_branch.label_tag }}{{ form.origin_branch }}{{ form.origin_branch.errors }}<small class="helptext">{{ form.origin_branch.help_text }}</small></div>
+<div class="form-group">{{ form.reason.label_tag }}{{ form.reason }}{{ form.reason.errors }}</div>
+<div class="form-check">{{ form.confirmed }} <label for="{{ form.confirmed.id_for_label }}">{{ form.confirmed.label }}</label>{{ form.confirmed.errors }}</div></div>
+<div class="card-footer d-flex justify-content-end"><a class="btn btn-outline-secondary mr-2" href="{% url 'admin:diamante_protheusintegrationevent_import_xml' %}">Trocar XML</a><button class="btn btn-primary" type="submit"><i class="fas fa-check"></i> Importar NF-e</button></div></div></form>
 {% else %}
-<form method="post" enctype="multipart/form-data">{% csrf_token %}{{ upload.as_p }}<input type="submit" value="Pré-visualizar XML"></form>
+<div class="card"><div class="card-header">Selecionar nota fiscal</div><form method="post" enctype="multipart/form-data">{% csrf_token %}<div class="card-body">{{ upload.xml.label_tag }}{{ upload.xml }}{{ upload.xml.errors }}<small class="helptext">XML autorizado NF-e 4.00, até 1 MB.</small></div><div class="card-footer text-right"><button type="submit" class="btn btn-primary">Pré-visualizar XML</button></div></form></div>
 {% endif %}
+</div>
+<script>
+document.querySelectorAll('.nfe-money,.nfe-qty').forEach(function(el){const n=Number(el.textContent.trim());if(Number.isFinite(n)){el.textContent=n.toLocaleString('pt-BR',el.classList.contains('nfe-money')?{style:'currency',currency:'BRL'}:{maximumFractionDigits:6});}});
+</script>
 {% endblock %}

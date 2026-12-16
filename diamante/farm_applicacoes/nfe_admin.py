@@ -16,18 +16,21 @@ SALT = "diamante.nfe_xml.preview.v1"
 
 
 class UploadForm(forms.Form):
-    xml = forms.FileField(label="Arquivo XML NF-e")
+    xml = forms.FileField(label="Arquivo XML NF-e", widget=forms.ClearableFileInput(attrs={"class":"form-control-file","accept":".xml,application/xml,text/xml"}))
 
 
 class ConfirmForm(forms.Form):
     token = forms.CharField(widget=forms.HiddenInput, max_length=2*MAX_XML)
-    origin_branch = forms.CharField(label="Filial de origem (código Protheus)", max_length=40)
+    origin_branch = forms.CharField(label="Filial de origem Protheus (opcional)", max_length=40, required=False, help_text="O XML contém o CNPJ do emitente, mas não o código interno da filial. Deixe vazio se desconhecido.")
     warehouse = forms.ModelChoiceField(label="Almoxarifado de destino", queryset=FarmWarehouse.objects.none())
-    reason = forms.CharField(label="Justificativa / conferência do destino", max_length=1000, widget=forms.Textarea(attrs={"rows":3}))
-    confirmed = forms.BooleanField(label="Conferi o destinatário, a filial de origem e o almoxarifado. Entendo que esta importação não valida a NF na SEFAZ.")
+    reason = forms.CharField(label="Observações (opcional)", max_length=1000, required=False, widget=forms.Textarea(attrs={"rows":2}))
+    confirmed = forms.BooleanField(label="Conferi o destinatário e o almoxarifado de destino.")
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["warehouse"].queryset = FarmWarehouse.objects.filter(active=True).exclude(filial="").exclude(armazem="").select_related("fazenda").order_by("fazenda__nome","name")
+        for name in ("origin_branch", "warehouse", "reason"):
+            self.fields[name].widget.attrs["class"] = "form-control"
+        self.fields["warehouse"].help_text = "Selecione o almoxarifado físico que receberá a mercadoria. Não é necessário vínculo com filial/armazém Protheus para XML manual. O destino deve ter projeto ativo vinculado."
+        self.fields["warehouse"].queryset = FarmWarehouse.objects.filter(active=True).select_related("fazenda").order_by("fazenda__nome","name")
 
 
 def xml_import_view(model_admin, request):

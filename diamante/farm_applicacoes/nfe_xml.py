@@ -88,8 +88,8 @@ def document_filter(document):
 @transaction.atomic
 def import_xml(raw, warehouse_id, origin_branch, reason, actor_uid):
     data = parse_xml(raw)
-    origin = code(origin_branch, "Filial de origem Protheus", 40)
-    reason = code(reason, "Justificativa do destino e da importação", 1000)
+    origin = code(origin_branch, "Filial de origem Protheus", 40) if origin_branch else ""
+    reason = code(reason, "Justificativa do destino e da importação", 1000) if reason else "Destino confirmado na importação manual do XML."
     from .receipt_services import lock_fiscal_imports
     lock_fiscal_imports()
     # Legacy callbacks do not consistently contain the access key. Fail closed
@@ -100,8 +100,8 @@ def import_xml(raw, warehouse_id, origin_branch, reason, actor_uid):
             or ProtheusIntegrationEvent.objects.filter(payload__access_key=data["access_key"]).exists()):
         raise ValidationError("Já existe evento ou recebimento com esta NF. Revise a conciliação; nenhuma duplicata foi criada.")
     warehouse = FarmWarehouse.objects.select_for_update().filter(pk=warehouse_id, active=True).first()
-    if not warehouse or not warehouse.filial or not warehouse.armazem:
-        raise ValidationError("Selecione almoxarifado ativo com filial e armazém cadastrados.")
+    if not warehouse:
+        raise ValidationError("Selecione um almoxarifado ativo.")
     if not FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True,
             projeto__fazenda_id=warehouse.fazenda_id, projeto__farm_applicacoes_enabled=True).exists():
         raise ValidationError("Almoxarifado sem projeto ativo vinculado.")

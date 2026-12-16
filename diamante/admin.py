@@ -7542,6 +7542,15 @@ class ProtheusDestinationFilter(admin.SimpleListFilter):
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
     change_list_template = 'admin/diamante/protheusintegrationevent/change_list.html'
+    actions = ('export_fiscal_excel',)
+
+    @admin.action(description='Exportar selecionados para Excel (.xlsx)', permissions=['view'])
+    def export_fiscal_excel(self, request, queryset):
+        from .farm_applicacoes.fiscal_export import export_events
+        response = HttpResponse(export_events(queryset), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        response['Content-Disposition'] = 'attachment; filename="eventos_fiscais.xlsx"'
+        return response
+
 
     def get_urls(self):
         from .farm_applicacoes.nfe_admin import xml_import_view
