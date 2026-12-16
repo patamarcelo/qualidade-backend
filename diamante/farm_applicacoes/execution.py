@@ -238,6 +238,9 @@ def change_document(original, data, uid, now):
                       "created_at": now, "created_by": uid, "observations": note,
                       "plantations": validated, "applied_area": float(total),
                       "farm_inputs": [input_snapshot(item, total) for item in doc["inputs"]]}
+            actor_name = (data.get("_farm_actor") or {}).get("name")
+            if isinstance(actor_name, str) and actor_name.strip():
+                record["created_by_name"] = actor_name.strip()
             if doc.get("farm_schema_version") == 2:
                 # Only the execution day is collected; midnight is a date-only convention.
                 local = datetime.fromisoformat(now)
