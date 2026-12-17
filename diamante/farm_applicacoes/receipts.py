@@ -1,7 +1,7 @@
 """Manual fiscal receipt pilot, scoped to authorized projects."""
 from uuid import uuid4
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
@@ -89,7 +89,22 @@ def project_scope(request, project_id):
 @permission_classes([AllowAny])
 def project_receipts(request, project_id):
     _, claims, warehouses = project_scope(request, project_id)
-    return Response({"receipts": [serialize(r) for r in queryset().filter(warehouse_id__in=warehouses)[:200]],
+    rows = queryset().filter(warehouse_id__in=warehouses)
+    warehouse_id = request.query_params.get("warehouse_id")
+    if warehouse_id is not None:
+        try:
+            warehouse_id = int(warehouse_id)
+        except (TypeError, ValueError):
+            raise ValidationError("Almoxarifado inválido.")
+        rows = rows.filter(warehouse_id=warehouse_id)
+    view = request.query_params.get("view")
+    if view == "pending":
+        rows = rows.exclude(status__in=("received", "review"))
+    elif view == "history":
+        rows = rows.filter(status__in=("received", "review"))
+    catalog = FarmWarehouse.objects.filter(pk__in=warehouses).select_related("fazenda").order_by("name", "pk")
+    return Response({"receipts": [serialize(r) for r in rows[:200]],
+                     "warehouses": [{"id": w.pk, "name": str(w)} for w in catalog],
                      "can_confirm": claims.get("canManageFarmStock") is True})
 
 
@@ -171,14 +186,35 @@ def reopen(request, receipt_id):
         request.data.get("expected_confirmations")), True))
 
 
-def accessible_pending_receipts(allowed):
-    """One receipt per physical destination, even for shared warehouses."""
-    warehouses = FarmWarehouseProject.objects.filter(
+def accessible_warehouse_links(allowed):
+    return FarmWarehouseProject.objects.filter(
         projeto_id__in=allowed.values("pk"), active=True,
         warehouse__active=True, warehouse__fazenda_id=F("projeto__fazenda_id"),
-    ).values("warehouse_id")
+    )
+
+
+def accessible_pending_receipts(allowed):
+    """One receipt per physical destination, even for shared warehouses."""
     return FarmStockReceipt.objects.filter(
-        warehouse_id__in=warehouses, status__in=("pending", "partial"))
+        warehouse_id__in=accessible_warehouse_links(allowed).values("warehouse_id"),
+        status__in=("pending", "partial"))
+
+
+def pending_receipt_summary(allowed):
+    """Count physical receipts once globally, but expose them in every authorized linked project."""
+    by_warehouse = {
+        str(row["warehouse_id"]): row["total"]
+        for row in accessible_pending_receipts(allowed).order_by().values("warehouse_id").annotate(total=Count("pk"))
+    }
+    project_warehouses = {}
+    for project_id, warehouse_id in accessible_warehouse_links(allowed).order_by().values_list("projeto_id", "warehouse_id").distinct():
+        project_warehouses.setdefault(str(project_id), []).append(str(warehouse_id))
+    by_project = {
+        project_id: sum(by_warehouse.get(warehouse_id, 0) for warehouse_id in warehouse_ids)
+        for project_id, warehouse_ids in project_warehouses.items()
+    }
+    return {"count": sum(by_warehouse.values()), "by_project": by_project,
+            "by_warehouse": by_warehouse, "project_warehouses": project_warehouses}
 
 
 @api_view(["GET"])
@@ -186,8 +222,7 @@ def accessible_pending_receipts(allowed):
 @permission_classes([AllowAny])
 def global_pending_count(request):
     _, allowed = access(request)
-    pending = accessible_pending_receipts(allowed)
-    return Response({"count": pending.count()})
+    return Response(pending_receipt_summary(allowed))
 
 
 @api_view(["GET"])
