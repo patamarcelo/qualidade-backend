@@ -49,9 +49,14 @@ def application_action_response(result):
 CLAIMS = ("canAccessFarmApplicacoes", "canExecuteFarmApplicacoes", "canEditFarmApplicacoes", "canCloseFarmApplicacoes", "canCancelFarmApplicacoes")
 
 
+# Current Firebase UID of the owner; ordinary administrators cannot delete APs.
+AP_DELETION_OWNER_UID = "EL9jzYEVpXa0F4IGO3kCiG2slGU2"
+# Keep fiscal access independent from AP deletion permissions.
+FISCAL_RECEIPT_ADMIN_UIDS = frozenset(("FQWCzNnIteOofQDdodTR1W1ADSH3", "EL9jzYEVpXa0F4IGO3kCiG2slGU2"))
+
+
 def can_delete_application(user):
-    # Dedicated owner account; ordinary admin or delegated claims cannot grant deletion.
-    return user.uid == "FQWCzNnIteOofQDdodTR1W1ADSH3" and (user.custom_claims or {}).get("admin") is True
+    return user.uid == AP_DELETION_OWNER_UID and (user.custom_claims or {}).get("admin") is True
 
 
 def can_admin_fiscal_receipts(user):
@@ -59,7 +64,7 @@ def can_admin_fiscal_receipts(user):
     claims = user.custom_claims or {}
     return (claims.get("admin") is True and claims.get("canAccessFarmApplicacoes") is True
             and claims.get("farmApplicacoesOnly") is not True
-            and (can_delete_application(user) or user.uid == "EL9jzYEVpXa0F4IGO3kCiG2slGU2"))
+            and user.uid in FISCAL_RECEIPT_ADMIN_UIDS)
 
 
 def authenticated_user(request):
