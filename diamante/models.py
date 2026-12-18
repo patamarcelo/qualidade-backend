@@ -8,6 +8,7 @@ from django.db import connection
 import json
 
 from .utils import format_date_json
+from .farm_applicacoes.project_deletion import delete_project_sequence
 import decimal
 
 connection.queries
@@ -1677,7 +1678,7 @@ class RegistroVisitas(Base):
 
 
 class FarmApplicacoesSequence(models.Model):
-    projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT)
+    projeto = models.ForeignKey(Projeto, on_delete=delete_project_sequence)
     safra = models.ForeignKey(Safra, on_delete=models.PROTECT)
     last_number = models.PositiveBigIntegerField(default=0)
 

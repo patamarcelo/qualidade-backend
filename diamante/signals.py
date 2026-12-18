@@ -1,7 +1,8 @@
-from django.db.models.signals import post_save, post_delete
+from django.db.models.signals import post_save, post_delete, pre_delete
 from django.contrib.auth.models import User
 from django.dispatch import receiver
-from .models import Plantio, Aplicacao,PlannerPlantio
+from .models import Plantio, Aplicacao, PlannerPlantio, Projeto, FarmApplicacoesSequence
+from .farm_applicacoes.project_deletion import ensure_no_project_applications
 
 from django.core.cache import cache
     
@@ -43,3 +44,13 @@ def invalidate_cache_on_update(sender, instance, **kwargs):
     print('cache_key:', cache_key_qs_aplicacoes)
     cache.delete(cache_key_qs_aplicacoes)  # Invalidate cache whenever Plantio model changes
 
+
+
+@receiver(pre_delete, sender=Projeto, weak=False)
+def protect_project_with_farm_applications(sender, instance, using, **kwargs):
+    # Collector.delete sends pre_delete inside its transaction. Lock the project
+    # just as open_internal_application does, then recheck before deleting it.
+    project = sender.objects.using(using).select_for_update().get(pk=instance.pk)
+    if (project.farm_applicacoes_enabled or
+            FarmApplicacoesSequence.objects.using(using).filter(projeto_id=project.pk).exists()):
+        ensure_no_project_applications([project])
