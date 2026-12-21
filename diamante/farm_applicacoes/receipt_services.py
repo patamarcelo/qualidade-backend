@@ -60,6 +60,12 @@ def normalize_item(row, index):
     }
 
 
+def receipt_units_compatible(fiscal_unit, stock_unit):
+    """Business convention: L and kg use the same numeric count for receipts."""
+    return bool(fiscal_unit and stock_unit and (
+        fiscal_unit == stock_unit or {fiscal_unit, stock_unit} == {"l", "kg"}))
+
+
 def suggest_product(item):
     source = item.source
     returned = source.get("retorno_parsed", source.get("retorno"))
@@ -73,9 +79,14 @@ def suggest_product(item):
     pid = returned.get("input_id")
     if type(pid) is not int or pid <= 0 or not item.unit:
         return None
-    candidates = Defensivo.objects.filter(id_farmbox=pid, ativo=True,
-        unidade_medida__in=[k for k,v in UNITS.items() if v == item.unit]).exclude(tipo="operacao")
-    matches = list(candidates[:2])
+    products = Defensivo.objects.filter(id_farmbox=pid, ativo=True,
+        unidade_medida__in=[k for k,v in UNITS.items() if receipt_units_compatible(item.unit, v)]).exclude(tipo="operacao")
+    # Preserve exact-unit preference. Only fall back to the other unit if
+    # the FarmBox ID maps unambiguously to one active product.
+    matches = list(products.filter(unidade_medida__in=[k for k,v in UNITS.items() if v == item.unit])[:2])
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    matches = list(products[:2])
     return matches[0] if len(matches) == 1 else None
 
 

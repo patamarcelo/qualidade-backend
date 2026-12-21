@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse,
     FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo)
 from .management import authenticated_user, access, can_admin_fiscal_receipts
-from .receipt_services import import_event, redirect_receipt, decimal_value, reopen_receipt
+from .receipt_services import import_event, redirect_receipt, decimal_value, reopen_receipt, receipt_units_compatible
 from .stock import post_manual, linked_warehouse
 from .services import UNITS
 
@@ -25,11 +25,18 @@ def administrator(request):
 
 def serialize(receipt, admin=False):
     rows = []
+    unit_audit = {(e.get("item_id"), e.get("confirmed_at")): e.get("stock_unit")
+                  for e in (receipt.destination_audit or []) if e.get("action") == "receipt_unit_1_to_1"}
     for item in receipt.items.all():
+        confirmed_at = item.confirmed_at.isoformat() if item.confirmed_at else None
+        received_unit = None
+        if confirmed_at:
+            received_unit = item.movement.unit if item.movement_id else (unit_audit.get((item.pk, confirmed_at)) or item.unit)
         rows.append({"id": item.pk, "code": item.protheus_code, "description": item.description,
             "fiscal_quantity": str(item.fiscal_quantity), "expected_quantity": str(item.expected_quantity) if item.expected_quantity is not None else None,
             "unit": item.unit, "product_id": item.product_id, "product": item.product.produto if item.product_id else None,
             "received_quantity": str(item.received_quantity) if item.received_quantity is not None else None,
+            "received_unit": received_unit,
             "confirmed": item.confirmed_at is not None, "confirmed_at": item.confirmed_at.isoformat() if item.confirmed_at else None, "note": item.note})
     result = {"id": receipt.pk, "document": receipt.document, "series": receipt.series,
         "origin": receipt.origin_branch, "destination": receipt.destination_branch + "/" + receipt.destination_storage,
@@ -42,7 +49,7 @@ def serialize(receipt, admin=False):
 
 
 def queryset():
-    return FarmStockReceipt.objects.select_related("warehouse__fazenda", "event").prefetch_related("items__product").order_by("-id")
+    return FarmStockReceipt.objects.select_related("warehouse__fazenda", "event").prefetch_related("items__product", "items__movement").order_by("-id")
 
 
 @api_view(["GET", "POST"])
@@ -149,8 +156,9 @@ def confirm(request, project_id, receipt_id):
         if product is None:
             raise ValidationError("Defensivo inválido.")
         unit = UNITS[product.unidade_medida]
-        if item.expected_quantity is None or item.unit != unit:
-            raise ValidationError("Unidade ou conversão fiscal não validada. Recebimento bloqueado nesta versão piloto.")
+        if item.expected_quantity is None or not receipt_units_compatible(item.unit, unit):
+            raise ValidationError("Unidade ou quantidade fiscal não validada. Revise a referência do item.")
+        unit_mismatch = item.unit != unit
         n = decimal_value(request.data.get("quantity"), "Quantidade recebida")
         if n > item.expected_quantity:
             raise ValidationError("Quantidade superior à fiscal exige revisão administrativa.")
@@ -160,7 +168,9 @@ def confirm(request, project_id, receipt_id):
         if n:
             movement = post_manual(warehouse.pk, project_id, {"kind": "entry",
                 "operation_id": str(uuid4()), "product_id": product.pk, "quantity": str(n),
-                "note": f"NF {receipt.document} / série {receipt.series} / item {item.item_index} — {note.strip()}"}, actor.uid)
+                "note": f"NF {receipt.document} / série {receipt.series} / item {item.item_index}"
+                        + (f" — Regra 1:1 ({item.unit} → {unit})" if unit_mismatch else "")
+                        + (" — " + note.strip() if note.strip() else "")}, actor.uid)
             item.movement = movement
         item.product = product
         item.received_quantity = n
@@ -174,14 +184,22 @@ def confirm(request, project_id, receipt_id):
             receipt.status = "review"
         else:
             receipt.status = "received"
+        audit = list(receipt.destination_audit or [])
+        if unit_mismatch:
+            audit.append({
+                "action": "receipt_unit_1_to_1", "actor": actor.uid, "at": item.confirmed_at.isoformat(),
+                "confirmed_at": item.confirmed_at.isoformat(), "item_id": item.pk,
+                "product_id": product.pk, "fiscal_unit": item.unit, "stock_unit": unit,
+                "expected_quantity": str(item.expected_quantity), "received_quantity": str(n),
+                "movement_id": item.movement_id,
+            })
         if not warehouse.stock_enabled_at:
-            receipt.destination_audit = (receipt.destination_audit or []) + [{
+            audit.append({
                 "action": "confirm_manual_stock", "actor": actor.uid, "at": timezone.now().isoformat(),
                 "warehouse_id": warehouse.pk, "item_id": item.pk,
-            }]
-            receipt.save(update_fields=["status", "destination_audit"])
-        else:
-            receipt.save(update_fields=["status"])
+            })
+        receipt.destination_audit = audit
+        receipt.save(update_fields=["status", "destination_audit"])
         return Response(serialize(receipt))
 
 

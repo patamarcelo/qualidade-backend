@@ -64,7 +64,9 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.receipt.refresh_from_db()
         self.assertEqual(self.receipt.destination_audit[-1]["action"], "confirm_manual_stock")
 
-    def test_incompatible_unit_requires_verified_admin_review(self):
+    def test_unknown_unit_requires_verified_admin_review(self):
+        self.second.unit = ""
+        self.second.save(update_fields=["unit"])
         response = self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True)
         self.assertEqual(response.status_code, 400)
         self.assertFalse(FarmStockMovement.objects.exists())
@@ -76,7 +78,7 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.assertEqual(self.second.fiscal_quantity, Decimal("120"))
         self.assertFalse(FarmStockMovement.objects.exists())
         self.receipt.refresh_from_db()
-        self.assertEqual(self.receipt.destination_audit[-1]["before"]["unit"], "l")
+        self.assertEqual(self.receipt.destination_audit[-1]["before"]["unit"], "")
         self.assertEqual(self.confirmation(self.first, self.liquid, 220, confirm_manual_stock=True).status_code, 200)
         complete = self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True)
         self.assertEqual(complete.status_code, 200)
@@ -84,3 +86,46 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.assertEqual(sum(i["confirmed"] for i in complete.data["items"]), 2)
         self.assertEqual(FarmStockBalance.objects.get(product=self.solid).quantity, Decimal("120"))
         self.assertEqual(self.revision().status_code, 400)
+
+
+    def test_liters_to_kg_one_to_one_preserves_fiscal_unit(self):
+        self.assertEqual(self.confirmation(self.first, self.liquid, 220, confirm_manual_stock=True).status_code, 200)
+        result = self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data["status"], "received")
+        row = next(i for i in result.data["items"] if i["id"] == self.second.pk)
+        self.assertEqual(row["unit"], "l")
+        self.assertEqual(row["received_unit"], "kg")
+        self.second.refresh_from_db()
+        self.assertEqual(self.second.fiscal_quantity, Decimal("120"))
+        self.assertEqual(self.second.unit, "l")
+        self.assertEqual(self.second.movement.unit, "kg")
+        self.assertEqual(FarmStockBalance.objects.get(product=self.solid).quantity, Decimal("120"))
+        self.receipt.refresh_from_db()
+        audit = next(e for e in self.receipt.destination_audit if e["action"] == "receipt_unit_1_to_1")
+        self.assertEqual((audit["fiscal_unit"], audit["stock_unit"]), ("l", "kg"))
+        self.assertEqual(self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True).status_code, 400)
+
+    def test_kg_to_liters_and_zero_receipt(self):
+        self.first.unit = "kg"
+        self.first.save(update_fields=["unit"])
+        result = self.confirmation(self.first, self.liquid, 0, note="Not received", confirm_manual_stock=True)
+        self.assertEqual(result.status_code, 200)
+        row = next(i for i in result.data["items"] if i["id"] == self.first.pk)
+        self.assertEqual(row["received_unit"], "l")
+        self.assertFalse(FarmStockMovement.objects.exists())
+
+    def test_other_unit_or_numeric_divergence_still_checked(self):
+        self.second.unit = "un"
+        self.second.save(update_fields=["unit"])
+        self.assertEqual(self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True).status_code, 400)
+        self.second.unit = "l"
+        self.second.save(update_fields=["unit"])
+        self.assertEqual(self.confirmation(self.second, self.solid, 121, confirm_manual_stock=True).status_code, 400)
+        self.assertEqual(self.confirmation(self.second, self.solid, 110, confirm_manual_stock=True).status_code, 400)
+        self.assertFalse(FarmStockMovement.objects.exists())
+
+    def test_suggest_product_with_unique_compatible_farmbox_id(self):
+        from diamante.farm_applicacoes.receipt_services import suggest_product
+        self.second.source = {"sucesso": True, "retorno_parsed": {"input_id": self.solid.id_farmbox}}
+        self.assertEqual(suggest_product(self.second), self.solid)
