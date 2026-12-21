@@ -12,6 +12,7 @@ from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehou
 from .management import authenticated_user, access, can_admin_fiscal_receipts
 from .receipt_services import import_event, redirect_receipt, decimal_value, reopen_receipt, receipt_units_compatible
 from .stock import post_manual, linked_warehouse
+from .stock_bridge import ensure_stock_enabled
 from .services import UNITS
 
 
@@ -134,8 +135,7 @@ def confirm(request, project_id, receipt_id):
         warehouse = linked_warehouse(receipt.warehouse_id, project_id, lock=True, active=True)
         if warehouse is None:
             raise ValidationError("Almoxarifado ativo não encontrado.")
-        if not warehouse.stock_enabled_at and request.data.get("confirm_manual_stock") is not True:
-            raise ValidationError("Controle automático das APs não ativado. Confirme o recebimento em estoque manual.")
+        ensure_stock_enabled(warehouse)
         if receipt.status not in ("pending", "partial", "review"):
             raise ValidationError("Recebimento indisponível para conferência.")
         # Cancellation handling is not automated in the pilot. Block known later cancellations.
@@ -192,11 +192,6 @@ def confirm(request, project_id, receipt_id):
                 "product_id": product.pk, "fiscal_unit": item.unit, "stock_unit": unit,
                 "expected_quantity": str(item.expected_quantity), "received_quantity": str(n),
                 "movement_id": item.movement_id,
-            })
-        if not warehouse.stock_enabled_at:
-            audit.append({
-                "action": "confirm_manual_stock", "actor": actor.uid, "at": timezone.now().isoformat(),
-                "warehouse_id": warehouse.pk, "item_id": item.pk,
             })
         receipt.destination_audit = audit
         receipt.save(update_fields=["status", "destination_audit"])

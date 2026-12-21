@@ -1,5 +1,6 @@
 """Stock bridge integration tests. MongoDB is simulated; use an isolated PostgreSQL test DB."""
 from copy import deepcopy
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -113,13 +114,25 @@ class FarmStockBridgeTests(TransactionTestCase):
         self.assertEqual(self.balance(), Decimal("100"))
         self.assertEqual(FarmStockMovement.objects.filter(kind="ap_reverse_in").count(), 1)
 
-    def test_manual_mode_no_physical_posting(self):
-        self.warehouse.stock_enabled_at = None
-        self.warehouse.save(update_fields=["stock_enabled_at"])
-        self.mutate(self.payload())
+    def test_new_warehouse_has_mandatory_physical_control_even_if_empty(self):
+        warehouse = FarmWarehouse.objects.create(fazenda=self.project.fazenda, name="New warehouse")
+        self.assertIsNotNone(warehouse.stock_enabled_at)
+        FarmWarehouseProject.objects.create(warehouse=warehouse, projeto=self.project)
+        payload = {**self.payload(amount=10), "_validated_storage_id": -warehouse.pk}
+        self.mutate(payload)
+        balance = FarmStockBalance.objects.get(warehouse=warehouse, product=self.product)
+        self.assertEqual(balance.quantity, Decimal("-10"))
+        self.assertEqual(FarmStockMovement.objects.filter(warehouse=warehouse, kind="ap_exit").count(), 1)
+
+    def test_pre_activation_history_is_not_reversed_into_stock(self):
+        from diamante.farm_applicacoes.execution import change_document
+        before_activation = (self.warehouse.stock_enabled_at - timedelta(days=1)).isoformat()
+        self.mongo.doc = change_document(self.mongo.doc, self.payload(amount=10), "tester", before_activation)
+        movement = self.mongo.doc["input_movimentations"][-1]
+        self.mutate({"action": "delete_movement", "operation_id": str(uuid4()),
+                     "version": self.mongo.doc["updated_at"], "movement_id": movement["id"], "confirm_delete": True})
         self.assertEqual(self.balance(), Decimal("100"))
-        self.assertEqual(len(self.mongo.doc["input_movimentations"]), 1)
-        self.assertFalse(FarmStockPending.objects.exists())
+        self.assertFalse(FarmStockMovement.objects.filter(kind="ap_reverse_in").exists())
 
 
     def test_reverse_opening_once_and_register_corrected_opening(self):

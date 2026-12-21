@@ -15,7 +15,7 @@ from .management import authenticated_user, access
 from qualidade_project.mongo_api import conect_mongo_db
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
-from .stock_bridge import pending_guard, finish
+from .stock_bridge import pending_guard, finish, ensure_stock_enabled
 from .movements import is_operation
 
 INCOMING = {"opening", "entry", "adjustment_in"}
@@ -103,6 +103,7 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
     if warehouse is None:
         raise NotFound("Almoxarifado ativo não encontrado.")
     pending_guard(warehouse)
+    ensure_stock_enabled(warehouse)
     kind = data.get("kind")
     if kind not in INCOMING | OUTGOING:
         raise ValidationError("Tipo de movimentação inválido.")
@@ -280,23 +281,14 @@ def catalog(request, project_id, warehouse_id):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def activate(request, project_id, warehouse_id):
+    """Legacy endpoint: mandatory stock is enabled automatically, even if empty."""
     actor, warehouse = scope(request, project_id, warehouse_id)
-    if not isinstance(request.data, dict) or request.data.get("confirm_inventory") is not True:
-        raise ValidationError("Confirme que os saldos cadastrados correspondem ao estoque físico atual.")
     with transaction.atomic():
         warehouse = linked_warehouse(warehouse.pk, project_id, lock=True, active=True)
         if warehouse is None:
             raise NotFound("Almoxarifado ativo não encontrado.")
-        pending_guard(warehouse)
-        if not warehouse.active:
-            raise ValidationError("Almoxarifado inativo.")
-        if not warehouse.stock_enabled_at:
-            if not FarmStockBalance.objects.filter(warehouse=warehouse).exclude(product__tipo="operacao").exists():
-                raise ValidationError("Cadastre o inventário inicial antes de ativar.")
-            warehouse.stock_enabled_at = timezone.now()
-            warehouse.save(update_fields=["stock_enabled_at"])
+        ensure_stock_enabled(warehouse)
     return Response({"stock_enabled_at": warehouse.stock_enabled_at.isoformat()})
-
 
 @api_view(["POST"])
 @authentication_classes([])

@@ -26,6 +26,14 @@ def pending_guard(warehouse):
         raise Conflict("Há uma movimentação de AP pendente neste almoxarifado. Recupere-a antes de movimentar o estoque.")
 
 
+def ensure_stock_enabled(warehouse):
+    """Compatibility for a legacy NULL during rollout; caller holds warehouse row lock."""
+    if warehouse.stock_enabled_at is None:
+        warehouse.stock_enabled_at = timezone.now()
+        warehouse.save(update_fields=["stock_enabled_at"])
+    return warehouse.stock_enabled_at
+
+
 def get_product(m, snapshot=None):
     pid = m["input_id"]
     candidates = Defensivo.objects.filter(Q(id_farmbox=pid) | Q(pk=pid, id_farmbox__isnull=True))
@@ -73,7 +81,7 @@ def ledger_entries(warehouse, original, changed, action):
             entries.append({"product_id": posted.product_id, "unit": posted.unit, "quantity": str(posted.quantity),
                             "kind": "ap_reverse_in" if posted.kind == "ap_exit" else "ap_reverse_out",
                             "movement_id": removed["id"]})
-        elif warehouse.stock_enabled_at:
+        else:
             # Only verified pre-activation movements may be removed without a physical reversal.
             dt = parse_datetime(removed.get("datetime") or "")
             if dt is not None and timezone.is_naive(dt):
@@ -207,6 +215,7 @@ def mutate_stock_application(collection, query, original, data, uid):
         if data["action"] == "register_movement" and data.get("kind") == "removed" and (not link.active or not warehouse.active):
             raise ValidationError("Almoxarifado ou vínculo inativo.")
         pending_guard(warehouse)
+        ensure_stock_enabled(warehouse)
         if FarmStockPending.objects.filter(projeto=project, application_id=original["id"], state="pending").exists():
             raise Conflict("A aplicação possui uma movimentação pendente. Recupere-a antes de alterar a AP.")
         original = collection.find_one(query)
@@ -215,11 +224,6 @@ def mutate_stock_application(collection, query, original, data, uid):
         if audit_entry(original, op):
             return response(original, True)
         changed = change_document(original, data, uid, timezone.localtime().isoformat())
-        if not warehouse.stock_enabled_at:
-            guard = {**query, "_id": original["_id"], "updated_at": original.get("updated_at")}
-            if collection.replace_one(guard, changed).modified_count != 1:
-                raise Conflict()
-            return response(changed)
         entries = ledger_entries(warehouse, original, changed, data["action"])
         if not entries:
             # Historical correction only: no physical balance was changed by the original.

@@ -50,24 +50,22 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
             "unit": "kg", "expected_quantity": "120", "reason": "Verified physical reference",
             "confirm_reference": True}, **kwargs)
 
-    def test_manual_mode_requires_ack_and_never_activates_ap_stock(self):
+    def test_new_warehouse_accepts_receipt_without_activation_or_ack(self):
+        self.assertIsNotNone(self.warehouse.stock_enabled_at)
+        self.assertFalse(FarmStockBalance.objects.exists())
         response = self.confirmation(self.first, self.liquid, 220)
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(FarmStockMovement.objects.exists())
-        response = self.confirmation(self.first, self.liquid, 220, confirm_manual_stock=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["status"], "partial")
+        self.assertTrue(response.data["stock_enabled"])
         self.assertEqual(sum(i["confirmed"] for i in response.data["items"]), 1)
-        self.warehouse.refresh_from_db()
-        self.assertIsNone(self.warehouse.stock_enabled_at)
         self.assertEqual(FarmStockBalance.objects.get(product=self.liquid).quantity, Decimal("220"))
-        self.receipt.refresh_from_db()
-        self.assertEqual(self.receipt.destination_audit[-1]["action"], "confirm_manual_stock")
+        self.warehouse.refresh_from_db()
+        self.assertIsNotNone(self.warehouse.stock_enabled_at)
 
     def test_unknown_unit_requires_verified_admin_review(self):
         self.second.unit = ""
         self.second.save(update_fields=["unit"])
-        response = self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True)
+        response = self.confirmation(self.second, self.solid, 120)
         self.assertEqual(response.status_code, 400)
         self.assertFalse(FarmStockMovement.objects.exists())
         self.assertEqual(self.revision(admin=False).status_code, 403)
@@ -79,8 +77,8 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.assertFalse(FarmStockMovement.objects.exists())
         self.receipt.refresh_from_db()
         self.assertEqual(self.receipt.destination_audit[-1]["before"]["unit"], "")
-        self.assertEqual(self.confirmation(self.first, self.liquid, 220, confirm_manual_stock=True).status_code, 200)
-        complete = self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True)
+        self.assertEqual(self.confirmation(self.first, self.liquid, 220).status_code, 200)
+        complete = self.confirmation(self.second, self.solid, 120)
         self.assertEqual(complete.status_code, 200)
         self.assertEqual(complete.data["status"], "received")
         self.assertEqual(sum(i["confirmed"] for i in complete.data["items"]), 2)
@@ -89,8 +87,8 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
 
 
     def test_liters_to_kg_one_to_one_preserves_fiscal_unit(self):
-        self.assertEqual(self.confirmation(self.first, self.liquid, 220, confirm_manual_stock=True).status_code, 200)
-        result = self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True)
+        self.assertEqual(self.confirmation(self.first, self.liquid, 220).status_code, 200)
+        result = self.confirmation(self.second, self.solid, 120)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.data["status"], "received")
         row = next(i for i in result.data["items"] if i["id"] == self.second.pk)
@@ -104,12 +102,12 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.receipt.refresh_from_db()
         audit = next(e for e in self.receipt.destination_audit if e["action"] == "receipt_unit_1_to_1")
         self.assertEqual((audit["fiscal_unit"], audit["stock_unit"]), ("l", "kg"))
-        self.assertEqual(self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True).status_code, 400)
+        self.assertEqual(self.confirmation(self.second, self.solid, 120).status_code, 400)
 
     def test_kg_to_liters_and_zero_receipt(self):
         self.first.unit = "kg"
         self.first.save(update_fields=["unit"])
-        result = self.confirmation(self.first, self.liquid, 0, note="Not received", confirm_manual_stock=True)
+        result = self.confirmation(self.first, self.liquid, 0, note="Not received")
         self.assertEqual(result.status_code, 200)
         row = next(i for i in result.data["items"] if i["id"] == self.first.pk)
         self.assertEqual(row["received_unit"], "l")
@@ -118,11 +116,11 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
     def test_other_unit_or_numeric_divergence_still_checked(self):
         self.second.unit = "un"
         self.second.save(update_fields=["unit"])
-        self.assertEqual(self.confirmation(self.second, self.solid, 120, confirm_manual_stock=True).status_code, 400)
+        self.assertEqual(self.confirmation(self.second, self.solid, 120).status_code, 400)
         self.second.unit = "l"
         self.second.save(update_fields=["unit"])
-        self.assertEqual(self.confirmation(self.second, self.solid, 121, confirm_manual_stock=True).status_code, 400)
-        self.assertEqual(self.confirmation(self.second, self.solid, 110, confirm_manual_stock=True).status_code, 400)
+        self.assertEqual(self.confirmation(self.second, self.solid, 121).status_code, 400)
+        self.assertEqual(self.confirmation(self.second, self.solid, 110).status_code, 400)
         self.assertFalse(FarmStockMovement.objects.exists())
 
     def test_suggest_product_with_unique_compatible_farmbox_id(self):

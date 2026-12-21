@@ -2217,7 +2217,7 @@ class FarmWarehouse(models.Model):
     active = models.BooleanField(default=True)
     filial = models.CharField(max_length=20, blank=True, default="")
     armazem = models.CharField(max_length=20, blank=True, default="")
-    stock_enabled_at = models.DateTimeField(null=True, blank=True)
+    stock_enabled_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ["name"]
