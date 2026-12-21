@@ -1,8 +1,10 @@
 """Physical stock ledger. Manual operations are atomic in PostgreSQL."""
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from uuid import UUID, uuid5, NAMESPACE_URL
+from datetime import date
 from django.db import transaction
 from django.db.models import Exists, OuterRef
+from django.db.models.functions import Coalesce, TruncDate
 from rest_framework.exceptions import ValidationError, PermissionDenied, NotFound
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
@@ -18,6 +20,24 @@ from .movements import is_operation
 
 INCOMING = {"opening", "entry", "adjustment_in"}
 OUTGOING = {"exit", "adjustment_out"}
+
+
+def effective_date(value):
+    if value is None:
+        return None  # Retain compatibility with existing clients.
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() != value or day > timezone.localdate():
+            raise ValueError()
+        return day
+    except (ValueError, TypeError):
+        raise ValidationError("Informe uma data de movimentação válida, não futura (AAAA-MM-DD).")
+
+
+def manual_editable(m):
+    return (m.kind in INCOMING | OUTGOING and m.application_id is None
+            and not m.reverses_id and not hasattr(m, "fiscal_receipt_item")
+            and m.unit_cost is None and m.total_cost is None)
 
 
 def quantity(value):
@@ -68,6 +88,8 @@ def movement_data(m):
             "category": m.product.get_tipo_display(), "unit": m.unit, "kind": m.kind,
             "quantity": str(m.quantity), "balance_after": str(m.balance_after),
             "note": m.note, "actor_uid": m.actor_uid, "created_at": m.created_at.isoformat(),
+            "movement_date": m.movement_date.isoformat() if m.movement_date else None,
+            "can_edit": manual_editable(m) and m.projeto_id is not None and not getattr(m, "is_reversed", False),
             "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True,
             "application": m.application_code or None, "project_id": m.projeto_id, "project": m.projeto.nome if m.projeto_id else None, "ap_movement_id": m.ap_movement_id,
             "reverses_id": m.reverses_id, "reversed": getattr(m, "is_reversed", False),
@@ -90,13 +112,14 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
     except (ValueError, TypeError, AttributeError):
         raise ValidationError("Produto ou identificador da operação inválido.")
     n = quantity(data.get("quantity"))
+    day = effective_date(data.get("movement_date"))
     note = data.get("note", "")
     if not isinstance(note, str) or len(note) > 2000:
         raise ValidationError("Observação deve ter até 2000 caracteres.")
     note = note.strip()
     old = FarmStockMovement.objects.filter(operation_id=op).select_related("product").first()
     if old:
-        if (old.warehouse_id, old.projeto_id, old.product_id, old.kind, old.quantity, old.note, old.actor_uid) != (warehouse_id, project_id, product_id, kind, n, note, actor_uid):
+        if (old.warehouse_id, old.projeto_id, old.product_id, old.kind, old.quantity, old.note, old.actor_uid, old.movement_date) != (warehouse_id, project_id, product_id, kind, n, note, actor_uid, day):
             raise ValidationError("Identificador já utilizado em outra operação.")
         return old
     product = Defensivo.objects.filter(pk=product_id, ativo=True).exclude(tipo="operacao").first()
@@ -114,7 +137,7 @@ def post_manual(warehouse_id, project_id, data, actor_uid):
     balance.quantity = result
     balance.save(update_fields=["quantity", "updated_at"])
     return FarmStockMovement.objects.create(warehouse=warehouse, projeto_id=project_id, product=product, unit=unit,
-        kind=kind, quantity=n, balance_after=result, operation_id=op, actor_uid=actor_uid, note=note)
+        kind=kind, quantity=n, balance_after=result, operation_id=op, actor_uid=actor_uid, note=note, movement_date=day)
 
 
 def scope(request, project_id, warehouse_id):
@@ -179,6 +202,15 @@ def history_sort_key(m):
     return dt.timestamp()
 
 
+def effective_history_key(m):
+    timestamp = history_sort_key(m)
+    dt = parse_datetime(m.get("created_at") or "")
+    if dt is not None and timezone.is_naive(dt):
+        dt = timezone.make_aware(dt)
+    day = m.get("movement_date") or (timezone.localtime(dt).date().isoformat() if dt else "")
+    return day, timestamp
+
+
 @api_view(["GET", "POST"])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -196,6 +228,7 @@ def stock(request, project_id, warehouse_id):
             moves = moves.filter(product_id=int(request.query_params["product_id"]))
         except (TypeError, ValueError):
             raise ValidationError("Produto inválido.")
+    moves = moves.annotate(effective_day=Coalesce("movement_date", TruncDate("created_at"))).order_by("-effective_day", "-created_at", "-id")
     history = [movement_data(m) for m in moves[:200]]
     history_error = False
     if not request.query_params.get("product_id"):
@@ -205,7 +238,7 @@ def stock(request, project_id, warehouse_id):
             import logging
             logging.getLogger(__name__).exception("Unable to load application movement history")
             history_error = True
-    history.sort(key=history_sort_key, reverse=True)
+    history.sort(key=effective_history_key, reverse=True)
     _, allowed = access(request, actor)
     allowed_ids = set(allowed.values_list("pk", flat=True))
     for item in history:
@@ -216,7 +249,11 @@ def stock(request, project_id, warehouse_id):
             for key in ("application", "project", "project_id", "actor_uid", "ap_movement_id", "note", "operation_id"):
                 item[key] = None
             item["can_delete"] = False
+            item["can_edit"] = False
             item["restricted_project"] = True
+    editable_projects = set(FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True).values_list("projeto_id", flat=True))
+    for item in history:
+        item["can_edit"] = bool(item.get("can_edit") and warehouse.active and item.get("project_id") in editable_projects)
     pending = FarmStockPending.objects.filter(warehouse=warehouse, state="pending").first()
     links = FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True)
     visible = links.filter(projeto_id__in=allowed_ids).values("projeto_id", "projeto__nome")
@@ -331,4 +368,53 @@ def reverse(request, project_id, warehouse_id, movement_id):
     if original and original.projeto_id and not allowed.filter(pk=original.projeto_id).exists():
         raise PermissionDenied("Estorno exige acesso ao projeto original.")
     movement = reverse_manual(warehouse.pk, project_id, movement_id, request.data.get("operation_id"), actor.uid)
+    return Response(mutation_data(warehouse, movement))
+
+
+@transaction.atomic
+def edit_manual(warehouse_id, project_id, movement_id, data, actor_uid, allowed):
+    warehouse = linked_warehouse(warehouse_id, project_id, lock=True, active=True)
+    if warehouse is None:
+        raise NotFound("Almoxarifado ativo não encontrado.")
+    pending_guard(warehouse)
+    original = FarmStockMovement.objects.filter(pk=movement_id, warehouse=warehouse).first()
+    if original is None:
+        raise NotFound("Movimentação não encontrada.")
+    if original.projeto_id not in allowed:
+        raise PermissionDenied("Edição exige acesso ao projeto original.")
+    if not manual_editable(original) or not original.projeto_id:
+        raise ValidationError("Somente lançamentos manuais sem vínculo fiscal ou AP podem ser editados aqui.")
+    if effective_date(data.get("movement_date")) is None:
+        raise ValidationError("Informe a data efetiva da movimentação.")
+    try:
+        op = UUID(str(data.get("operation_id")))
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationError("Identificador da operação inválido.")
+    reverse_op = uuid5(NAMESPACE_URL, "farm-stock-edit:" + str(op))
+    existing = FarmStockMovement.objects.filter(reverses=original).first()
+    if existing:
+        if existing.operation_id != reverse_op or not FarmStockMovement.objects.filter(operation_id=op).exists():
+            raise ValidationError("O lançamento já foi estornado. Atualize o extrato.")
+        # post_manual checks the full payload for idempotent retries.
+        return post_manual(warehouse_id, original.projeto_id, data, actor_uid)
+    if FarmStockMovement.objects.filter(operation_id__in=[op, reverse_op]).exists():
+        raise ValidationError("Identificador já utilizado em outra operação.")
+    reversal = reverse_manual(warehouse_id, project_id, original.pk, reverse_op, actor_uid)
+    # A correction cancels the original on its effective day, not today's date.
+    reversal.movement_date = original.movement_date or timezone.localtime(original.created_at).date()
+    reversal.note = "Estorno para edição do lançamento #" + str(original.pk)
+    reversal.save(update_fields=["movement_date", "note"])
+    return post_manual(warehouse_id, original.projeto_id, data, actor_uid)
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def edit(request, project_id, warehouse_id, movement_id):
+    actor, warehouse = scope(request, project_id, warehouse_id)
+    if not isinstance(request.data, dict):
+        raise ValidationError("Informe os dados da movimentação.")
+    _, allowed = access(request, actor)
+    movement = edit_manual(warehouse.pk, project_id, movement_id, request.data, actor.uid,
+                           set(allowed.values_list("pk", flat=True)))
     return Response(mutation_data(warehouse, movement))

@@ -8,7 +8,7 @@ from django.test import TransactionTestCase
 from django.utils import timezone
 
 from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmWarehouseProject, FarmStockBalance, FarmStockMovement, FarmStockPending
-from diamante.farm_applicacoes.stock import post_manual, reverse_manual
+from diamante.farm_applicacoes.stock import post_manual, reverse_manual, edit_manual, movement_data, effective_history_key
 from rest_framework.exceptions import ValidationError
 from diamante.farm_applicacoes.stock_bridge import mutate_stock_application, pending_guard
 from diamante.farm_applicacoes.execution import Conflict
@@ -195,3 +195,66 @@ class FarmStockBridgeTests(TransactionTestCase):
             post_manual(self.warehouse.pk, second.pk, {"kind": "entry", "product_id": self.product.pk,
                 "quantity": "25", "operation_id": str(uuid4())}, "tester")
         self.assertEqual(self.balance(), Decimal("100"))
+
+
+    def test_retroactive_manual_entry_and_edit(self):
+        from datetime import timedelta
+        day = timezone.localdate() - timedelta(days=3)
+        data = {"kind": "entry", "product_id": self.product.pk, "quantity": "20",
+                "operation_id": str(uuid4()), "movement_date": day.isoformat()}
+        entry = post_manual(self.warehouse.pk, self.project.pk, data, "tester")
+        self.assertEqual(entry.movement_date, day)
+        self.assertEqual(movement_data(entry)["movement_date"], day.isoformat())
+        self.assertEqual(post_manual(self.warehouse.pk, self.project.pk, data, "tester").pk, entry.pk)
+        with self.assertRaises(ValidationError):
+            post_manual(self.warehouse.pk, self.project.pk, {**data, "movement_date": timezone.localdate().isoformat()}, "tester")
+        self.assertEqual(self.balance(), Decimal("120"))
+        corrected = {**data, "operation_id": str(uuid4()), "quantity": "15", "movement_date": (day - timedelta(days=2)).isoformat()}
+        args = (self.warehouse.pk, self.project.pk, entry.pk, corrected, "tester", {self.project.pk})
+        replacement = edit_manual(*args)
+        self.assertEqual(self.balance(), Decimal("115"))
+        self.assertEqual(replacement.movement_date.isoformat(), corrected["movement_date"])
+        self.assertEqual(entry.reversal.movement_date, day)
+        self.assertEqual(edit_manual(*args).pk, replacement.pk)
+        self.assertEqual(self.balance(), Decimal("115"))
+        self.assertEqual(FarmStockMovement.objects.filter(reverses=entry).count(), 1)
+
+    def test_invalid_edit_rolls_back_reversal_and_stock(self):
+        opening = FarmStockMovement.objects.get(kind="opening")
+        data = {"kind": "entry", "product_id": self.product.pk, "quantity": "0",
+                "operation_id": str(uuid4()), "movement_date": timezone.localdate().isoformat()}
+        with self.assertRaises(ValidationError):
+            edit_manual(self.warehouse.pk, self.project.pk, opening.pk, data, "tester", {self.project.pk})
+        self.assertFalse(FarmStockMovement.objects.filter(reverses=opening).exists())
+        self.assertEqual(self.balance(), Decimal("100"))
+
+    def test_effective_date_validation_and_order(self):
+        from datetime import timedelta
+        today = timezone.localdate()
+        data = {"kind": "entry", "product_id": self.product.pk, "quantity": "10",
+                "operation_id": str(uuid4())}
+        for day in ["2026-02-30", (today + timedelta(days=1)).isoformat(), ""]:
+            with self.assertRaises(ValidationError):
+                post_manual(self.warehouse.pk, self.project.pk, {**data, "movement_date": day}, "tester")
+        m = post_manual(self.warehouse.pk, self.project.pk,
+                        {**data, "movement_date": (today - timedelta(days=2)).isoformat()}, "tester")
+        opening = FarmStockMovement.objects.get(kind="opening")
+        self.assertLess(effective_history_key(movement_data(m)), effective_history_key(movement_data(opening)))
+
+
+    def test_edit_preserves_original_project_and_rejects_ap(self):
+        from rest_framework.exceptions import PermissionDenied
+        other = Projeto.objects.create(nome="Other project", id_d=999002, fazenda=self.project.fazenda)
+        FarmWarehouseProject.objects.create(warehouse=self.warehouse, projeto=other, is_default=True)
+        opening = FarmStockMovement.objects.get(kind="opening")
+        data = {"kind": "opening", "product_id": self.product.pk, "quantity": "80",
+                "operation_id": str(uuid4()), "movement_date": timezone.localdate().isoformat()}
+        with self.assertRaises(PermissionDenied):
+            edit_manual(self.warehouse.pk, other.pk, opening.pk, data, "tester", {other.pk})
+        replacement = edit_manual(self.warehouse.pk, other.pk, opening.pk, data, "tester", {other.pk, self.project.pk})
+        self.assertEqual(replacement.projeto_id, self.project.pk)
+        self.mutate(self.payload(amount=10))
+        with self.assertRaises(ValidationError):
+            edit_manual(self.warehouse.pk, self.project.pk, FarmStockMovement.objects.get(kind="ap_exit").pk,
+                        {**data, "operation_id": str(uuid4())}, "tester", {self.project.pk})
+        self.assertEqual(self.balance(), Decimal("70"))

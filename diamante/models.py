@@ -2269,6 +2269,7 @@ class FarmStockBalance(models.Model):
 
 
 class FarmStockMovement(models.Model):
+    movement_date = models.DateField(null=True, blank=True)
     unit_cost = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
     total_cost = models.DecimalField(max_digits=24, decimal_places=6, null=True, blank=True)
     projeto = models.ForeignKey(Projeto, on_delete=models.PROTECT, null=True, blank=True)
