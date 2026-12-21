@@ -11,6 +11,7 @@ urlpatterns = [
     path("receipts/<int:receipt_id>/redirect/", receipts.redirect),
     path("projects/<int:project_id>/receipts/", receipts.project_receipts),
     path("projects/<int:project_id>/receipts/<int:receipt_id>/confirm/", receipts.confirm),
+    path("projects/<int:project_id>/receipts/<int:receipt_id>/revise-item/", receipts.revise_item),
     path("catalog/products/", management.products_catalog),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/", stock.stock),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/movements/<int:movement_id>/reverse/", stock.reverse),

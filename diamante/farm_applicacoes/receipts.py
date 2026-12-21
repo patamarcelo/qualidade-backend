@@ -34,6 +34,7 @@ def serialize(receipt, admin=False):
     result = {"id": receipt.pk, "document": receipt.document, "series": receipt.series,
         "origin": receipt.origin_branch, "destination": receipt.destination_branch + "/" + receipt.destination_storage,
         "warehouse_id": receipt.warehouse_id, "warehouse": str(receipt.warehouse) if receipt.warehouse_id else None,
+        "stock_enabled": bool(receipt.warehouse.stock_enabled_at) if receipt.warehouse_id else False,
         "status": receipt.status, "date": receipt.event.received_at.isoformat(), "items": rows}
     if admin:
         result["destination_audit"] = receipt.destination_audit
@@ -124,8 +125,10 @@ def confirm(request, project_id, receipt_id):
         if request.data.get("warehouse_id") != receipt.warehouse_id:
             raise ValidationError("Destino alterado. Atualize a nota antes de confirmar.")
         warehouse = linked_warehouse(receipt.warehouse_id, project_id, lock=True, active=True)
-        if warehouse is None or not warehouse.stock_enabled_at:
-            raise ValidationError("Estoque físico não ativado neste almoxarifado.")
+        if warehouse is None:
+            raise ValidationError("Almoxarifado ativo não encontrado.")
+        if not warehouse.stock_enabled_at and request.data.get("confirm_manual_stock") is not True:
+            raise ValidationError("Controle automático das APs não ativado. Confirme o recebimento em estoque manual.")
         if receipt.status not in ("pending", "partial", "review"):
             raise ValidationError("Recebimento indisponível para conferência.")
         # Cancellation handling is not automated in the pilot. Block known later cancellations.
@@ -171,7 +174,63 @@ def confirm(request, project_id, receipt_id):
             receipt.status = "review"
         else:
             receipt.status = "received"
-        receipt.save(update_fields=["status"])
+        if not warehouse.stock_enabled_at:
+            receipt.destination_audit = (receipt.destination_audit or []) + [{
+                "action": "confirm_manual_stock", "actor": actor.uid, "at": timezone.now().isoformat(),
+                "warehouse_id": warehouse.pk, "item_id": item.pk,
+            }]
+            receipt.save(update_fields=["status", "destination_audit"])
+        else:
+            receipt.save(update_fields=["status"])
+        return Response(serialize(receipt))
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def revise_item(request, project_id, receipt_id):
+    """Correct a staged physical reference, never convert automatically or rewrite the fiscal source."""
+    actor, claims, warehouses = project_scope(request, project_id)
+    if claims.get("canManageFarmStock") is not True or not can_admin_fiscal_receipts(actor):
+        raise PermissionDenied("Revisão fiscal exclusiva do superadministrador com gestão de estoque.")
+    if request.data.get("confirm_reference") is not True:
+        raise ValidationError("Confirme a unidade e quantidade mediante conferência da NF e do produto.")
+    reason = request.data.get("reason")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+        raise ValidationError("Informe a justificativa da revisão (até 1000 caracteres).")
+    n = decimal_value(request.data.get("expected_quantity"), "Quantidade física esperada")
+    if n <= 0:
+        raise ValidationError("Quantidade física esperada deve ser positiva.")
+    with transaction.atomic():
+        receipt = FarmStockReceipt.objects.select_for_update().filter(pk=receipt_id, warehouse_id__in=warehouses).first()
+        if receipt is None:
+            raise NotFound("Recebimento não encontrado.")
+        if request.data.get("warehouse_id") != receipt.warehouse_id:
+            raise ValidationError("Destino alterado. Atualize a nota antes de revisar.")
+        if receipt.status not in ("pending", "partial"):
+            raise ValidationError("Somente itens pendentes podem ser revisados.")
+        item = receipt.items.filter(pk=request.data.get("item_id"), confirmed_at__isnull=True).first()
+        if item is None:
+            raise ValidationError("Item inexistente ou já conferido.")
+        product = Defensivo.objects.filter(pk=request.data.get("product_id"), ativo=True,
+            unidade_medida__in=UNITS).exclude(tipo="operacao").first()
+        if product is None:
+            raise ValidationError("Defensivo inválido.")
+        unit = UNITS[product.unidade_medida]
+        if request.data.get("unit") != unit:
+            raise ValidationError("Unidade do produto alterada. Atualize o cadastro antes de revisar.")
+        before = {"product_id": item.product_id, "unit": item.unit,
+                  "expected_quantity": str(item.expected_quantity) if item.expected_quantity is not None else None}
+        item.product = product
+        item.unit = unit
+        item.expected_quantity = n
+        item.save(update_fields=["product", "unit", "expected_quantity"])
+        receipt.destination_audit = (receipt.destination_audit or []) + [{
+            "action": "revise_physical_reference", "actor": actor.uid, "at": timezone.now().isoformat(),
+            "item_id": item.pk, "reason": reason.strip(), "before": before,
+            "after": {"product_id": product.pk, "unit": unit, "expected_quantity": str(n)},
+        }]
+        receipt.save(update_fields=["destination_audit"])
         return Response(serialize(receipt))
 
 
