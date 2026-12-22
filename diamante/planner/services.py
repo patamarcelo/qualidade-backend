@@ -36,7 +36,17 @@ def read_talhao(t):
             "modificado": t.modificado.isoformat()}
 
 
+def plantio_geometry(p):
+    """Use the base contour only for original plantios awaiting their first map."""
+    if (p.map_geo_points in (None, []) and p.farmbox_update_geometry
+            and p.talhao.draw_default and p.talhao.talhao_origem_id is None
+            and p.talhao.map_geo_points):
+        return p.talhao.map_geo_points, p.talhao.map_centro_id
+    return p.map_geo_points, p.map_centro_id
+
+
 def read_plantio(p):
+    points, center = plantio_geometry(p)
     return {"id": p.pk, "talhao_id": p.talhao_id, "id_talhao": p.talhao.id_talhao,
             "id_unico": p.talhao.id_unico, "talhao_origem_id": p.talhao.talhao_origem_id,
             "variedade_id": p.variedade_id, "cultura_id": p.variedade.cultura_id if p.variedade_id else None,
@@ -44,8 +54,8 @@ def read_plantio(p):
             "cultura": p.variedade.cultura.cultura if p.variedade_id else None,
             "cor": p.variedade.cultura.map_color if p.variedade_id else None,
             "area_planejamento_plantio": p.area_planejamento_plantio,
-            "area_colheita": p.area_colheita, "map_geo_points": p.map_geo_points,
-            "map_centro_id": p.map_centro_id, "id_farmbox": p.id_farmbox,
+            "area_colheita": p.area_colheita, "map_geo_points": points,
+            "map_centro_id": center, "id_farmbox": p.id_farmbox,
             "farmbox_update_geometry": p.farmbox_update_geometry,
             "inicializado_plantio": p.inicializado_plantio, "finalizado_plantio": p.finalizado_plantio,
             "finalizado_colheita": p.finalizado_colheita, "area_parcial": p.area_parcial,
@@ -53,11 +63,13 @@ def read_plantio(p):
             "modificado": p.modificado.isoformat()}
 
 
-def check_overlap(shape, existing, exclude=None):
+def check_overlap(shape, existing, exclude=None, *, allow_missing=False):
     for p in existing:
         if p.pk == exclude:
             continue
         points = p.map_geo_points or p.talhao.map_geo_points
+        if points in (None, []) and allow_missing:
+            continue
         if not points:
             raise ValidationError(f"Plantio {p.talhao.id_talhao} sem geometria: revise antes de planejar.")
         other = polygon(points)
@@ -89,7 +101,7 @@ def manual_area(value, maximum=Decimal("999999.99")):
 def create_plantio(projeto, safra, ciclo, t, variety, shape, area=None, protected=False, replantio=False):
     if Plantio.objects.filter(safra=safra, ciclo=ciclo, talhao=t).exists():
         raise ValidationError(f"Já existe plantio para {t.id_talhao} nesta safra/ciclo.")
-    geo = serialize(shape)
+    geo = serialize(shape) if shape is not None else {"map_geo_points": None, "map_centro_id": None, "area_ha": t.area_total}
     initial_area = planned_area(area, geo["area_ha"])
     p = Plantio(safra=safra, ciclo=ciclo, talhao=t, variedade=variety,
                 area_planejamento_plantio=initial_area,
@@ -123,8 +135,11 @@ def create_batch(data):
         variety = None if variety_id is None or variety_id == "" else get_active(Variedade, variety_id, "variedade_id")
         if variety is not None and not variety.cultura.ativo:
             raise ValidationError("Cultura inativa.")
-        shape = polygon(t.map_geo_points)
-        check_overlap(shape, existing)
+        # Missing geometry does not prevent planning the registered area.
+        # A provided but invalid contour still fails validation.
+        shape = None if t.map_geo_points in (None, []) else polygon(t.map_geo_points)
+        if shape is not None:
+            check_overlap(shape, existing, allow_missing=True)
         p = create_plantio(projeto, safra, ciclo, t, variety, shape,
                            entry.get("area_planejamento_plantio", t.area_total),
                            protected=bool(t.talhao_origem_id))
@@ -184,7 +199,7 @@ def division_parts(data, projeto, safra, ciclo, lock=False):
             raise ValidationError("Não é permitido subdividir plantio com colheita iniciada ou finalizada.")
         if data.get("modificado") != source.modificado.isoformat():
             raise ValidationError("O plantio foi alterado. Recarregue os dados.")
-        shape = polygon(source.map_geo_points)
+        shape = polygon(plantio_geometry(source)[0])
         total = planned_area(source.area_planejamento_plantio, None)
     else:
         if not t.draw_default or t.talhao_origem_id:

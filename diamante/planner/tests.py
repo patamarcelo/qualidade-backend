@@ -132,3 +132,79 @@ class BaseGeometryTests(SimpleTestCase):
             self.assertEqual(plantios.mock_calls, [])
         self.assertEqual(row.area_total, Decimal("47.15"))
         row.save.assert_called_once_with(update_fields=["map_geo_points", "map_centro_id", "modificado", "area_total"])
+
+
+class PlannerWithoutGeometryTests(SimpleTestCase):
+    @patch("diamante.planner.services.Plantio")
+    def test_create_without_geometry_uses_registered_area(self, model):
+        model.objects.filter.return_value.exists.return_value = False
+        talhao = MagicMock(area_total=Decimal("155.00"))
+        create_plantio(MagicMock(), MagicMock(), MagicMock(), talhao, None, None)
+        fields = model.call_args.kwargs
+        self.assertEqual(fields["area_planejamento_plantio"], Decimal("155.00"))
+        self.assertEqual(fields["area_colheita"], Decimal("155.00"))
+        self.assertIsNone(fields["map_geo_points"])
+        self.assertIsNone(fields["map_centro_id"])
+
+    @patch("diamante.planner.services.Plantio")
+    def test_duplicate_without_geometry_is_rejected(self, model):
+        model.objects.filter.return_value.exists.return_value = True
+        with self.assertRaises(ValidationError):
+            create_plantio(MagicMock(), MagicMock(), MagicMock(), MagicMock(), None, None)
+        model.assert_not_called()
+
+    def test_overlap_checks_known_contours_and_skips_missing_only_for_creation(self):
+        from types import SimpleNamespace
+        from .services import check_overlap
+        shape = Polygon([(0, 0), (.01, 0), (.01, .01), (0, .01)])
+        missing = SimpleNamespace(pk=1, map_geo_points=None,
+                                  talhao=SimpleNamespace(id_talhao="LT01", map_geo_points=None))
+        known = SimpleNamespace(pk=2, map_geo_points=BaseGeometryTests.points(0, .01),
+                                talhao=SimpleNamespace(id_talhao="LT02"))
+        check_overlap(shape, [missing], allow_missing=True)
+        with self.assertRaises(ValidationError):
+            check_overlap(shape, [missing])
+        with self.assertRaises(ValidationError):
+            check_overlap(shape, [missing, known], allow_missing=True)
+
+    def test_original_plantio_can_display_base_geometry_when_received(self):
+        from types import SimpleNamespace
+        from .services import plantio_geometry
+        t = SimpleNamespace(draw_default=True, talhao_origem_id=None,
+                            map_geo_points=None, map_centro_id=None)
+        p = SimpleNamespace(talhao=t, farmbox_update_geometry=True,
+                            map_geo_points=None, map_centro_id=None)
+        self.assertEqual(plantio_geometry(p), (None, None))
+        t.map_geo_points = BaseGeometryTests.points(0, .01)
+        t.map_centro_id = {"lat": .005, "lng": .005}
+        self.assertEqual(plantio_geometry(p), (t.map_geo_points, t.map_centro_id))
+        p.farmbox_update_geometry = False
+        self.assertEqual(plantio_geometry(p), (None, None))
+
+    @patch("diamante.planner.services.read_plantio")
+    @patch("diamante.planner.services.create_plantio")
+    @patch("diamante.planner.services.existing_for_base", return_value=False)
+    @patch("diamante.planner.services.get_active")
+    @patch("diamante.planner.services.active_plantios")
+    @patch("diamante.planner.services.context")
+    def test_batch_of_six_unmapped_base_plots(self, context, active, get_active,
+                                               occupied, create, read):
+        from types import SimpleNamespace
+        from .services import create_batch
+        projeto = SimpleNamespace(pk=3)
+        context.return_value = (projeto, object(), object())
+        active.return_value.select_related.return_value = []
+        areas = [80, 155, 90, 50, 94, 86]
+        get_active.side_effect = [
+            SimpleNamespace(pk=i, fazenda_id=3, draw_default=True, talhao_origem_id=None,
+                            map_geo_points=None, area_total=Decimal(area))
+            for i, area in enumerate(areas, 1)
+        ]
+        read.side_effect = lambda plantio: {"id": plantio.pk}
+        create.side_effect = lambda *args, **kwargs: SimpleNamespace(pk=args[3].pk)
+        result = create_batch.__wrapped__({"plantios": [
+            {"talhao_id": i} for i in range(1, 7)
+        ]})
+        self.assertEqual(len(result), 6)
+        self.assertEqual(sum(call.args[6] for call in create.call_args_list), Decimal("555"))
+        self.assertTrue(all(call.args[5] is None for call in create.call_args_list))
