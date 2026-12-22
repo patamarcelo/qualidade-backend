@@ -1,6 +1,7 @@
 """Importação explícita de mapa base: KML para desenho, XLSX para área oficial.
 
-Nenhum Plantio é alterado. A simulação é o padrão e não grava no banco.
+Somente a geometria dos Plantios elegíveis sem contorno é preenchida.
+A simulação é o padrão e não grava no banco.
 """
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -11,6 +12,7 @@ from openpyxl import load_workbook
 
 from ..models import Projeto, Talhao
 from ..services.talhao_kml import read_kml_candidates, polygon_geometry
+from ..services.plantio_geometry import sync_missing_plantio_geometry
 from .geometry import polygon, area_m2
 
 
@@ -164,6 +166,14 @@ def importar_mapa_base(projeto_nome, kml_path, xlsx_path, *,
                     draw_default=False, modificado=now,
                 )
 
+        # Importação também pode ser repetida sem alterar um KML já cadastrado:
+        # ela só complementa plantios que ainda não tenham geometria.
+        for item in report:
+            t = by_name[_name(item["talhao"]).casefold()]
+            count = sync_missing_plantio_geometry(t, confirmar=confirmar)
+            item["plantios_a_sincronizar"] = count if not confirmar else 0
+            item["plantios_sincronizados"] = count if confirmar else 0
+
         return {
             "simulacao": not confirmar,
             "projeto": projeto.nome,
@@ -174,6 +184,8 @@ def importar_mapa_base(projeto_nome, kml_path, xlsx_path, *,
             "area_oficial_total": sum((r["area_oficial"] for r in report), Decimal("0.00")),
             "area_kml_total": sum((r["area_kml"] for r in report), Decimal("0.00")),
             "bases_a_atualizar": len(updates),
+            "plantios_a_sincronizar": sum(r["plantios_a_sincronizar"] for r in report),
+            "plantios_sincronizados": sum(r["plantios_sincronizados"] for r in report),
             "bases_a_desmarcar": [t.id_talhao for t in demote],
             "talhoes": report,
         }

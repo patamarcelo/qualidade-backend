@@ -3,6 +3,7 @@ from django.contrib.auth.models import User
 from django.dispatch import receiver
 from .models import Plantio, Aplicacao, PlannerPlantio, Projeto, FarmApplicacoesSequence
 from .farm_applicacoes.project_deletion import ensure_no_project_applications
+from .services.plantio_geometry import plantio_cache_keys
 
 from django.core.cache import cache
     
@@ -11,16 +12,9 @@ from django.core.cache import cache
 @receiver(post_delete, sender=Plantio, weak=False)
 def invalidate_cache_on_update(sender, instance, **kwargs):
     print('invalidando cache')
-    cicle_filter = instance.ciclo.ciclo
-    safra_filter = instance.safra.safra
-    cache_key = f"get_plantio_operacoes_detail_json_program_qs_plantio_{instance.safra.safra}_{instance.ciclo.ciclo}"
-    cache_key_qs_plantio_get_plantio_operacoes_detail = f"get_plantio_operacoes_detail_qs_plantio_{safra_filter}_{cicle_filter}"
-    cache_key_qs_plantio_map = f"get_plantio_map_{safra_filter}_{cicle_filter}"
-    cache_key_web = f"get_plantio_operacoes_detail_json_program_qs_plantio_web_{safra_filter}_{cicle_filter}"
-    cache.delete(cache_key)  # Invalidate cache whenever Plantio model changes
-    cache.delete(cache_key_web)  # Invalidate cache whenever Plantio model changes
-    cache.delete(cache_key_qs_plantio_get_plantio_operacoes_detail)  # Invalidate cache whenever Plantio model changes
-    cache.delete(cache_key_qs_plantio_map)  # Invalidate cache whenever Plantio model changes
+    for key in plantio_cache_keys(instance.safra.safra, instance.ciclo.ciclo):
+        cache.delete(key)
+
 
 
 @receiver(post_save, sender=PlannerPlantio, weak=False)

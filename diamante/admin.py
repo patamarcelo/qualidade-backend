@@ -1015,6 +1015,23 @@ class TalhaoAdmin(admin.ModelAdmin):
     change_form_template = "admin/diamante/talhao/change_form.html"
     actions = ("export_selected_excel", "export_selected_kml")
 
+    def save_model(self, request, obj, form, change):
+        if not form.cleaned_data.get("kml_upload"):
+            return super().save_model(request, obj, form, change)
+
+        from .services.plantio_geometry import sync_missing_plantio_geometry
+        with transaction.atomic():
+            # Same project lock used by Planner creation, division and editing.
+            Projeto.objects.select_for_update().get(pk=obj.fazenda_id)
+            super().save_model(request, obj, form, change)
+            count = sync_missing_plantio_geometry(obj)
+        if count:
+            self.message_user(
+                request,
+                f"Geometria atribuída a {count} plantio(s) sem polígono. Áreas preservadas.",
+                level=messages.SUCCESS,
+            )
+
     def changelist_view(self, request, extra_context=None):
         response = super().changelist_view(request, extra_context=extra_context)
         context = getattr(response, "context_data", None)
