@@ -12,6 +12,7 @@ urlpatterns = [
     path("receipts/<int:receipt_id>/reopen/", receipts.reopen),
     path("receipts/<int:receipt_id>/items/<int:item_id>/reopen/", receipts.reopen_item),
     path("projects/<int:project_id>/receipts/count/", receipts.pending_count),
+    path("projects/<int:project_id>/receipts/pending-report/", receipts.pending_report),
     path("receipts/admin/", receipts.admin_receipts),
     path("receipts/<int:receipt_id>/redirect/", receipts.redirect),
     path("projects/<int:project_id>/receipts/", receipts.project_receipts),

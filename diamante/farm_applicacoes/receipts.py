@@ -8,7 +8,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.exceptions import PermissionDenied, ValidationError, NotFound
 from rest_framework.response import Response
 from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse,
-    FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo)
+    FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo, Projeto)
 from .management import authenticated_user, access, can_admin_fiscal_receipts
 from .receipt_services import import_event, redirect_receipt, decimal_value, reopen_receipt, receipt_units_compatible, receipt_reference, receipt_fiscal_unit, suggest_product
 from .stock import post_manual, linked_warehouse, effective_date
@@ -127,6 +127,36 @@ def project_receipts(request, project_id):
     return Response({"receipts": [serialize(r) for r in rows[:200]],
                      "warehouses": [{"id": w.pk, "name": str(w)} for w in catalog],
                      "can_confirm": claims.get("canManageFarmStock") is True})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def pending_report(request, project_id):
+    """Unpaginated physical checklist, scoped to the current project/warehouse."""
+    _, _, warehouses = project_scope(request, project_id)
+    scope_name = Projeto.objects.get(pk=project_id).nome
+    warehouse_id = request.query_params.get("warehouse_id")
+    if warehouse_id is not None:
+        try:
+            warehouse_id = int(warehouse_id)
+        except (TypeError, ValueError):
+            raise ValidationError("Almoxarifado inválido.")
+        if warehouse_id not in warehouses:
+            raise NotFound("Almoxarifado não encontrado.")
+        warehouses = [warehouse_id]
+        scope_name = str(FarmWarehouse.objects.get(pk=warehouse_id))
+    rows = queryset().filter(warehouse_id__in=warehouses, status__in=("pending", "partial")).order_by("warehouse_id", "created_at", "pk")
+    # The report is independent of the 200-row UI limit and text search.
+    result = []
+    for receipt in rows:
+        data = serialize(receipt)
+        data["total_items"] = len(data["items"])
+        data["confirmed_items"] = sum(1 for item in data["items"] if item["confirmed"])
+        data["items"] = [item for item in data["items"] if not item["confirmed"]]
+        if data["items"]:
+            result.append(data)
+    return Response({"scope": scope_name, "receipts": result})
 
 
 @api_view(["POST"])
