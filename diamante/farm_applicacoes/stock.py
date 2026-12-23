@@ -90,7 +90,7 @@ def movement_data(m):
             "note": m.note, "actor_uid": m.actor_uid, "created_at": m.created_at.isoformat(),
             "movement_date": m.movement_date.isoformat() if m.movement_date else None,
             "can_edit": manual_editable(m) and m.projeto_id is not None and not getattr(m, "is_reversed", False),
-            "operation_id": str(m.operation_id), "source": "stock", "affects_stock": True,
+            "operation_id": str(m.operation_id), "transfer_id": str(m.transfer_id) if m.transfer_id else None, "source": "stock", "affects_stock": True,
             "application": m.application_code or None, "project_id": m.projeto_id, "project": m.projeto.nome if m.projeto_id else None, "ap_movement_id": m.ap_movement_id,
             "reverses_id": m.reverses_id, "reversed": getattr(m, "is_reversed", False),
             "can_delete": m.kind in INCOMING | OUTGOING and m.application_id is None and not m.reverses_id and not getattr(m, "is_reversed", False) and not hasattr(m, "fiscal_receipt_item")}

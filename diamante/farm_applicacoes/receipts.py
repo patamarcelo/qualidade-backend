@@ -42,7 +42,8 @@ def serialize(receipt, admin=False):
             received_unit = item.movement.unit if item.movement_id else (unit_audit.get((item.pk, confirmed_at)) or item.unit)
         product = item.product if item.product_id else (suggest_product(item) if not confirmed_at else None)
         rows.append({"id": item.pk, "code": item.protheus_code, "description": item.description,
-            "item_index": item.item_index, "fiscal_quantity": str(item.fiscal_quantity),
+            "item_index": item.item_index, "fiscal_quantity": str(item.fiscal_quantity) if item.fiscal_quantity is not None else None,
+            "requested_quantity": str(item.requested_quantity) if item.requested_quantity is not None else None,
             "fiscal_unit": receipt_fiscal_unit(item),
             "expected_quantity": str(receipt_reference(item)) if not confirmed_at or item.expected_quantity is not None else None,
             "unit": item.unit, "product_id": product.pk if product else None, "product": product.produto if product else None,
@@ -53,7 +54,8 @@ def serialize(receipt, admin=False):
         "origin": receipt.origin_branch, "destination": receipt.destination_branch + "/" + receipt.destination_storage,
         "warehouse_id": receipt.warehouse_id, "warehouse": str(receipt.warehouse) if receipt.warehouse_id else None,
         "stock_enabled": bool(receipt.warehouse.stock_enabled_at) if receipt.warehouse_id else False,
-        "status": receipt.status, "date": receipt.event.received_at.isoformat(), "items": rows}
+        "status": receipt.status, "source_type": receipt.source_type, "request_note": receipt.request_note,
+        "date": (receipt.event.received_at if receipt.event_id else receipt.created_at).isoformat(), "items": rows}
     if admin:
         result["destination_audit"] = receipt.destination_audit
     return result
@@ -118,9 +120,9 @@ def project_receipts(request, project_id):
         rows = rows.filter(warehouse_id=warehouse_id)
     view = request.query_params.get("view")
     if view == "pending":
-        rows = rows.exclude(status__in=("received", "review"))
+        rows = rows.exclude(status__in=("received", "review", "cancelled"))
     elif view == "history":
-        rows = rows.filter(status__in=("received", "review"))
+        rows = rows.filter(status__in=("received", "review", "cancelled"))
     catalog = FarmWarehouse.objects.filter(pk__in=warehouses).select_related("fazenda").order_by("name", "pk")
     return Response({"receipts": [serialize(r) for r in rows[:200]],
                      "warehouses": [{"id": w.pk, "name": str(w)} for w in catalog],
@@ -151,15 +153,16 @@ def confirm(request, project_id, receipt_id):
         if receipt.status not in ("pending", "partial", "review"):
             raise ValidationError("Recebimento indisponível para conferência.")
         # Cancellation handling is not automated in the pilot. Block known later cancellations.
-        cancellations = ProtheusIntegrationEvent.objects.filter(event_type="nf_deleted")
-        if receipt.event.payload.get("source") == "manual_nfe_xml":
-            from .nfe_xml import document_filter
-            cancellations = cancellations.filter(document__regex=document_filter(receipt.document))
-        else:
-            cancellations = cancellations.filter(document=receipt.document,
-                origin_branch=receipt.origin_branch, received_at__gte=receipt.event.received_at)
-        if cancellations.exists():
-            raise ValidationError("Existe evento de cancelamento para esta NF. Solicite revisão administrativa.")
+        if receipt.source_type == "fiscal":
+            cancellations = ProtheusIntegrationEvent.objects.filter(event_type="nf_deleted")
+            if receipt.event.payload.get("source") == "manual_nfe_xml":
+                from .nfe_xml import document_filter
+                cancellations = cancellations.filter(document__regex=document_filter(receipt.document))
+            else:
+                cancellations = cancellations.filter(document=receipt.document,
+                    origin_branch=receipt.origin_branch, received_at__gte=receipt.event.received_at)
+            if cancellations.exists():
+                raise ValidationError("Existe evento de cancelamento para esta NF. Solicite revisão administrativa.")
         item = receipt.items.filter(pk=request.data.get("item_id")).first()
         if item is None or item.confirmed_at is not None:
             raise ValidationError("Item inexistente ou já conferido.")
@@ -168,14 +171,16 @@ def confirm(request, project_id, receipt_id):
         if product is None:
             raise ValidationError("Defensivo inválido.")
         unit = UNITS[product.unidade_medida]
+        if receipt.source_type == "requisition" and (item.product_id != product.pk or item.unit != unit):
+            raise ValidationError("Produto ou unidade diferente da requisição. Solicite correção administrativa.")
         if not receipt_units_compatible(item.unit, unit):
             raise ValidationError("Unidade do defensivo inválida para estoque.")
         expected = receipt_reference(item)
         fiscal_unit = receipt_fiscal_unit(item)
-        unit_mismatch = fiscal_unit.strip().lower() != unit or item.unit != unit
+        unit_mismatch = receipt.source_type == "fiscal" and (fiscal_unit.strip().lower() != unit or item.unit != unit)
         n = decimal_value(request.data.get("quantity"), "Quantidade recebida")
         if n > expected:
-            raise ValidationError("Quantidade superior à fiscal exige revisão administrativa.")
+            raise ValidationError("Quantidade superior à fiscal exige revisão administrativa." if receipt.source_type == "fiscal" else "Quantidade superior à requisitada exige revisão administrativa.")
         note = request.data.get("note", "")
         if not isinstance(note, str) or len(note) > 1000 or (n != expected and not note.strip()):
             raise ValidationError("Informe a justificativa da divergência (até 1000 caracteres).")
@@ -183,7 +188,7 @@ def confirm(request, project_id, receipt_id):
             movement = post_manual(warehouse.pk, project_id, {"kind": "entry",
                 "operation_id": str(uuid4()), "product_id": product.pk, "quantity": str(n),
                 "movement_date": movement_day.isoformat(),
-                "note": f"NF {receipt.document} / série {receipt.series} / item {item.item_index}"
+                "note": (f"NF {receipt.document} / série {receipt.series}" if receipt.source_type == "fiscal" else f"Requisição {receipt.document}") + f" / item {item.item_index}"
                         + (f" — Regra 1:1 ({fiscal_unit[:30] or 'NF'} → {unit})" if unit_mismatch else "")
                         + (" — " + note.strip() if note.strip() else "")}, actor.uid)
             item.movement = movement
@@ -241,6 +246,8 @@ def revise_item(request, project_id, receipt_id):
             raise NotFound("Recebimento não encontrado.")
         if request.data.get("warehouse_id") != receipt.warehouse_id:
             raise ValidationError("Destino alterado. Atualize a nota antes de revisar.")
+        if receipt.source_type != "fiscal":
+            raise ValidationError("Para corrigir uma requisição, remova o item pendente e gere outro.")
         if receipt.status not in ("pending", "partial"):
             raise ValidationError("Somente itens pendentes podem ser revisados.")
         item = receipt.items.filter(pk=request.data.get("item_id"), confirmed_at__isnull=True).first()

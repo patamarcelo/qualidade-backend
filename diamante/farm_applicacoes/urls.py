@@ -1,8 +1,11 @@
 from django.urls import path
-from . import management, stock, receipts, stock_overview
+from . import management, stock, receipts, stock_overview, requisitions, transfers
 
 urlpatterns = [
     path("applications/count/", management.application_counts),
+    path("receipts/requisitions/", requisitions.requisitions),
+    path("receipts/requisitions/<int:receipt_id>/items/<int:item_id>/remove/", requisitions.remove_item),
+    path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/transfer/", transfers.transfer),
     path("receipts/count/", receipts.global_pending_count),
     path("receipts/xml/preview/", receipts.xml_preview),
     path("receipts/xml/import/", receipts.xml_import),

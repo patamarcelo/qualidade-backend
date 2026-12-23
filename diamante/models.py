@@ -2276,10 +2276,11 @@ class FarmStockMovement(models.Model):
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT)
     product = models.ForeignKey(Defensivo, on_delete=models.PROTECT)
     unit = models.CharField(max_length=8)
-    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo"), ("ap_exit", "Retirada AP"), ("ap_return", "Devolução AP"), ("ap_reverse_in", "Estorno de retirada AP"), ("ap_reverse_out", "Estorno de devolução AP"), ("manual_reverse_in", "Estorno de saída"), ("manual_reverse_out", "Estorno de entrada")])
+    kind = models.CharField(max_length=24, choices=[("opening", "Saldo inicial"), ("entry", "Entrada"), ("exit", "Saída"), ("adjustment_in", "Ajuste positivo"), ("adjustment_out", "Ajuste negativo"), ("ap_exit", "Retirada AP"), ("ap_return", "Devolução AP"), ("ap_reverse_in", "Estorno de retirada AP"), ("ap_reverse_out", "Estorno de devolução AP"), ("manual_reverse_in", "Estorno de saída"), ("manual_reverse_out", "Estorno de entrada"), ("transfer_out", "Saída por transferência"), ("transfer_in", "Entrada por transferência")])
     quantity = models.DecimalField(max_digits=18, decimal_places=6)
     balance_after = models.DecimalField(max_digits=18, decimal_places=6)
     operation_id = models.UUIDField(unique=True)
+    transfer_id = models.UUIDField(null=True, blank=True, db_index=True)
     actor_uid = models.CharField(max_length=128)
     application_id = models.BigIntegerField(null=True, blank=True)
     application_code = models.CharField(max_length=80, blank=True, default="")
@@ -2292,6 +2293,8 @@ class FarmStockMovement(models.Model):
         ordering = ["-id"]
         constraints = [
             models.CheckConstraint(check=models.Q(quantity__gt=0), name="farm_stock_move_positive"),
+            models.UniqueConstraint(fields=["transfer_id", "kind"], condition=models.Q(transfer_id__isnull=False), name="farm_stock_transfer_side"),
+            models.CheckConstraint(check=(models.Q(kind__in=["transfer_in","transfer_out"], transfer_id__isnull=False) | (~models.Q(kind__in=["transfer_in","transfer_out"]) & models.Q(transfer_id__isnull=True))), name="farm_stock_transfer_ref"),
         ]
         indexes = [models.Index(fields=["warehouse", "product", "-id"], name="farm_stock_move_lookup")]
 
@@ -2339,7 +2342,11 @@ class ProtheusIntegrationEvent(models.Model):
 
 
 class FarmStockReceipt(models.Model):
-    event = models.ForeignKey(ProtheusIntegrationEvent, on_delete=models.PROTECT, related_name="stock_receipts")
+    source_type = models.CharField(max_length=16, choices=[("fiscal", "Nota Fiscal"), ("requisition", "Requisição")], default="fiscal", db_index=True)
+    request_id = models.UUIDField(null=True, blank=True, unique=True)
+    created_by = models.CharField(max_length=128, blank=True, default="")
+    request_note = models.CharField(max_length=1000, blank=True, default="")
+    event = models.ForeignKey(ProtheusIntegrationEvent, on_delete=models.PROTECT, related_name="stock_receipts", null=True, blank=True)
     warehouse = models.ForeignKey(FarmWarehouse, on_delete=models.PROTECT, null=True, blank=True)
     document = models.CharField(max_length=80)
     series = models.CharField(max_length=20)
@@ -2351,7 +2358,8 @@ class FarmStockReceipt(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["document", "series", "origin_branch", "destination_branch", "destination_storage"], name="farm_receipt_fiscal_key")]
+        constraints = [models.UniqueConstraint(fields=["document", "series", "origin_branch", "destination_branch", "destination_storage"], name="farm_receipt_fiscal_key"),
+            models.CheckConstraint(check=(models.Q(source_type="fiscal", event__isnull=False, request_id__isnull=True) | models.Q(source_type="requisition", event__isnull=True, request_id__isnull=False)), name="farm_receipt_source_ref")]
 
 
 class FarmStockReceiptItem(models.Model):
@@ -2359,7 +2367,8 @@ class FarmStockReceiptItem(models.Model):
     item_index = models.PositiveIntegerField()
     protheus_code = models.CharField(max_length=80)
     description = models.CharField(max_length=300)
-    fiscal_quantity = models.DecimalField(max_digits=18, decimal_places=6)
+    fiscal_quantity = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
+    requested_quantity = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
     fiscal_value = models.DecimalField(max_digits=24, decimal_places=6, null=True, blank=True)
     expected_quantity = models.DecimalField(max_digits=18, decimal_places=6, null=True, blank=True)
     unit = models.CharField(max_length=8, blank=True, default="")
@@ -2372,4 +2381,5 @@ class FarmStockReceiptItem(models.Model):
     note = models.CharField(max_length=2000, blank=True, default="")
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["receipt", "item_index"], name="farm_receipt_item_index")]
+        constraints = [models.UniqueConstraint(fields=["receipt", "item_index"], name="farm_receipt_item_index"),
+            models.CheckConstraint(check=(models.Q(fiscal_quantity__isnull=False, requested_quantity__isnull=True) | models.Q(fiscal_quantity__isnull=True, requested_quantity__gt=0, requested_quantity__isnull=False)), name="farm_receipt_item_source_qty")]

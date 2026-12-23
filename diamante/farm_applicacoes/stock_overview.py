@@ -121,7 +121,7 @@ def consolidated(request):
     for m in moves.order_by("-effective_day", "-created_at", "-id")[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
         history.append({"id": m.pk, "warehouse_id": m.warehouse_id, "product_id": m.product_id,
                         "product": m.product.produto, "category": m.product.get_tipo_display(), "unit": m.unit,
-                        "kind": m.kind, "quantity": str(m.quantity), "effective_date": m.effective_day.isoformat(),
+                        "kind": m.kind, "transfer_id": str(m.transfer_id) if m.transfer_id else None, "quantity": str(m.quantity), "effective_date": m.effective_day.isoformat(),
                         "created_at": m.created_at.isoformat(), "project": m.projeto.nome if m.projeto_id else None,
                         "restricted_project": False, "application": m.application_code,
                         "note": m.note, "reversed": m.is_reversed, "reverses_id": m.reverses_id})

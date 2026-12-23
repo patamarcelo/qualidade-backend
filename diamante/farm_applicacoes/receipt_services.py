@@ -60,7 +60,7 @@ def normalize_item(row, index):
 
 def receipt_reference(item):
     """Older pending rows may have NULL reference; preserve explicit revisions."""
-    return item.expected_quantity if item.expected_quantity is not None else item.fiscal_quantity
+    return item.expected_quantity if item.expected_quantity is not None else (item.requested_quantity if item.requested_quantity is not None else item.fiscal_quantity)
 
 
 def receipt_fiscal_unit(item):
@@ -181,6 +181,8 @@ def redirect_receipt(receipt_id, warehouse_id, actor_uid, reason, permanent=Fals
     if not FarmWarehouseProject.objects.filter(warehouse=warehouse, active=True,
             projeto__fazenda_id=warehouse.fazenda_id, projeto__farm_applicacoes_enabled=True).exists():
         raise ValidationError("Destino sem projeto ativo vinculado.")
+    if permanent and receipt.source_type != "fiscal":
+        raise ValidationError("Requisição não comprova vínculo fiscal permanente.")
     if permanent and receipt.event.payload.get("source") == "manual_nfe_xml":
         raise ValidationError("XML não comprova vínculo fiscal permanente.")
     if permanent:
@@ -245,7 +247,7 @@ def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations, *, ite
                 product_id=original.product_id, unit=original.unit, kind="manual_reverse_out",
                 quantity=original.quantity, balance_after=result, operation_id=uuid4(), actor_uid=actor_uid,
                 movement_date=original.movement_date or timezone.localtime(original.created_at).date(),
-                reverses=original, note=f"Estorno fiscal NF {receipt.document} / item {item.item_index} — {reason.strip()}")
+                reverses=original, note=f"Estorno {'NF' if receipt.source_type == 'fiscal' else 'requisição'} {receipt.document} / item {item.item_index} — {reason.strip()}")
             reversed_id = reversal.pk
         elif item.received_quantity != 0:
             raise ValidationError("Item conferido sem movimentação correspondente.")
@@ -259,7 +261,7 @@ def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations, *, ite
         item.confirmed_at = None
         item.note = ""
         fields = ["movement", "received_quantity", "confirmed_by", "confirmed_at", "note"]
-        if item_id is not None:
+        if item_id is not None and receipt.source_type == "fiscal":
             # Drop the previous manual product association. The normal fiscal
             # suggestion may be offered again, but must be physically reconfirmed.
             item.product = None
