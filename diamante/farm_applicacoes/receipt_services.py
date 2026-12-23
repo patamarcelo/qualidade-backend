@@ -244,6 +244,7 @@ def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations, *, ite
             reversal = FarmStockMovement.objects.create(warehouse=warehouse, projeto_id=original.projeto_id,
                 product_id=original.product_id, unit=original.unit, kind="manual_reverse_out",
                 quantity=original.quantity, balance_after=result, operation_id=uuid4(), actor_uid=actor_uid,
+                movement_date=original.movement_date or timezone.localtime(original.created_at).date(),
                 reverses=original, note=f"Estorno fiscal NF {receipt.document} / item {item.item_index} — {reason.strip()}")
             reversed_id = reversal.pk
         elif item.received_quantity != 0:

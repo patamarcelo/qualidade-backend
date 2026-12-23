@@ -11,7 +11,7 @@ from diamante.models import (FarmStockReceipt, FarmStockReceiptItem, FarmWarehou
     FarmWarehouseProject, ProtheusIntegrationEvent, Defensivo)
 from .management import authenticated_user, access, can_admin_fiscal_receipts
 from .receipt_services import import_event, redirect_receipt, decimal_value, reopen_receipt, receipt_units_compatible, receipt_reference, receipt_fiscal_unit, suggest_product
-from .stock import post_manual, linked_warehouse
+from .stock import post_manual, linked_warehouse, effective_date
 from .stock_bridge import ensure_stock_enabled
 from .services import UNITS
 
@@ -28,10 +28,17 @@ def serialize(receipt, admin=False):
     rows = []
     unit_audit = {(e.get("item_id"), e.get("confirmed_at")): e.get("stock_unit")
                   for e in (receipt.destination_audit or []) if e.get("action") == "receipt_unit_1_to_1"}
+    date_audit = {(e.get("item_id"), e.get("confirmed_at")): e.get("movement_date")
+                  for e in (receipt.destination_audit or []) if e.get("action") == "receipt_confirmation"}
     for item in sorted(receipt.items.all(), key=lambda i: (i.item_index, i.pk)):
         confirmed_at = item.confirmed_at.isoformat() if item.confirmed_at else None
         received_unit = None
+        movement_day = None
         if confirmed_at:
+            if item.movement_id:
+                movement_day = (item.movement.movement_date or timezone.localtime(item.movement.created_at).date()).isoformat()
+            else:
+                movement_day = date_audit.get((item.pk, confirmed_at)) or timezone.localtime(item.confirmed_at).date().isoformat()
             received_unit = item.movement.unit if item.movement_id else (unit_audit.get((item.pk, confirmed_at)) or item.unit)
         product = item.product if item.product_id else (suggest_product(item) if not confirmed_at else None)
         rows.append({"id": item.pk, "code": item.protheus_code, "description": item.description,
@@ -40,7 +47,7 @@ def serialize(receipt, admin=False):
             "expected_quantity": str(receipt_reference(item)) if not confirmed_at or item.expected_quantity is not None else None,
             "unit": item.unit, "product_id": product.pk if product else None, "product": product.produto if product else None,
             "received_quantity": str(item.received_quantity) if item.received_quantity is not None else None,
-            "received_unit": received_unit,
+            "received_unit": received_unit, "movement_date": movement_day,
             "confirmed": item.confirmed_at is not None, "confirmed_at": item.confirmed_at.isoformat() if item.confirmed_at else None, "note": item.note})
     result = {"id": receipt.pk, "document": receipt.document, "series": receipt.series,
         "origin": receipt.origin_branch, "destination": receipt.destination_branch + "/" + receipt.destination_storage,
@@ -129,6 +136,8 @@ def confirm(request, project_id, receipt_id):
         raise PermissionDenied("Gestão de estoque não liberada.")
     if request.data.get("confirm_physical") is not True:
         raise ValidationError("Confirme a conferência física.")
+    # Older clients that omit a date retain the current-day behavior.
+    movement_day = effective_date(request.data.get("movement_date")) or timezone.localdate()
     with transaction.atomic():
         receipt = FarmStockReceipt.objects.select_for_update().filter(pk=receipt_id, warehouse_id__in=warehouses).first()
         if receipt is None:
@@ -173,6 +182,7 @@ def confirm(request, project_id, receipt_id):
         if n:
             movement = post_manual(warehouse.pk, project_id, {"kind": "entry",
                 "operation_id": str(uuid4()), "product_id": product.pk, "quantity": str(n),
+                "movement_date": movement_day.isoformat(),
                 "note": f"NF {receipt.document} / série {receipt.series} / item {item.item_index}"
                         + (f" — Regra 1:1 ({fiscal_unit[:30] or 'NF'} → {unit})" if unit_mismatch else "")
                         + (" — " + note.strip() if note.strip() else "")}, actor.uid)
@@ -191,6 +201,11 @@ def confirm(request, project_id, receipt_id):
         else:
             receipt.status = "received"
         audit = list(receipt.destination_audit or [])
+        audit.append({"action": "receipt_confirmation", "actor": actor.uid,
+            "at": item.confirmed_at.isoformat(), "confirmed_at": item.confirmed_at.isoformat(),
+            "item_id": item.pk, "product_id": product.pk, "stock_unit": unit,
+            "movement_date": movement_day.isoformat(), "received_quantity": str(n),
+            "movement_id": item.movement_id})
         if unit_mismatch:
             audit.append({
                 "action": "receipt_unit_1_to_1", "actor": actor.uid, "at": item.confirmed_at.isoformat(),

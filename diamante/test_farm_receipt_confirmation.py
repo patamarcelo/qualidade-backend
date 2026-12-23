@@ -1,5 +1,7 @@
 """Fiscal receipt regression tests: manual stock and administrative reference review."""
 from decimal import Decimal
+from datetime import timedelta
+from django.utils import timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -183,3 +185,38 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.assertEqual(self.reopen_line(self.second).data["status"], "partial")
         self.assertEqual(FarmStockMovement.objects.count(), 1)
         self.assertEqual(self.reopen_line(self.first).data["status"], "pending")
+
+    def test_receipt_effective_date_and_reversal(self):
+        day = timezone.localdate() - timedelta(days=5)
+        result = self.confirmation(self.first, self.liquid, 220, movement_date=day.isoformat())
+        self.assertEqual(result.status_code, 200)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.movement.movement_date, day)
+        self.assertEqual(timezone.localtime(self.first.confirmed_at).date(), timezone.localdate())
+        row = next(i for i in result.data["items"] if i["id"] == self.first.pk)
+        self.assertEqual(row["movement_date"], day.isoformat())
+        original_id = self.first.movement_id
+        self.assertEqual(self.reopen_line(self.first).status_code, 200)
+        self.assertEqual(FarmStockMovement.objects.get(reverses_id=original_id).movement_date, day)
+
+    def test_receipt_date_rejects_invalid_and_future_for_zero_and_positive_quantity(self):
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        for value in ("", "2026-02-30", tomorrow, "23/12/2026"):
+            for quantity in (0, 220):
+                response = self.confirmation(self.first, self.liquid, quantity, movement_date=value, note="Conferido")
+                self.assertEqual(response.status_code, 400)
+        self.first.refresh_from_db()
+        self.assertIsNone(self.first.confirmed_at)
+        self.assertFalse(FarmStockMovement.objects.exists())
+
+    def test_zero_receipt_keeps_effective_date_without_stock_movement(self):
+        day = timezone.localdate() - timedelta(days=3)
+        result = self.confirmation(self.first, self.liquid, 0, note="Não recebido", movement_date=day.isoformat())
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data["items"][0]["movement_date"], day.isoformat())
+        self.assertFalse(FarmStockMovement.objects.exists())
+        result = self.reopen_line(self.first)
+        self.assertEqual(result.status_code, 200)
+        self.assertIsNone(result.data["items"][0]["movement_date"])
+        result = self.confirmation(self.first, self.liquid, 0, note="Não recebido")
+        self.assertEqual(result.data["items"][0]["movement_date"], timezone.localdate().isoformat())
