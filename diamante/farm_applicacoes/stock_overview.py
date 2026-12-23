@@ -1,7 +1,7 @@
 """Read-only physical stock overview. Scope and deduplication are enforced server-side."""
 from datetime import date
 from decimal import Decimal
-from django.db.models import Exists, F, OuterRef, Sum
+from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.db.models.functions import Coalesce, TruncDate
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny
@@ -105,7 +105,10 @@ def consolidated(request):
     result = [item for item in aggregate_balances(rows) if Decimal(item["quantity"]) != 0]
     for item in result:
         item["category"] = categories.get(item["category_code"], item["category_code"])
-    moves = FarmStockMovement.objects.filter(warehouse_id__in=ids, **filters).exclude(product__tipo="operacao").select_related("product", "projeto").annotate(
+    # The physical balance belongs to the warehouse, but the extract is scoped
+    # to authorized projects and warehouse-level (unassigned) movements only.
+    moves = FarmStockMovement.objects.filter(warehouse_id__in=ids, **filters).filter(
+        Q(projeto_id__in=allowed_ids) | Q(projeto__isnull=True)).exclude(product__tipo="operacao").select_related("product", "projeto").annotate(
         effective_day=Coalesce("movement_date", TruncDate("created_at")),
         is_reversed=Exists(FarmStockMovement.objects.filter(reverses_id=OuterRef("pk"))))
     if start:
@@ -116,13 +119,12 @@ def consolidated(request):
     page = min(page, max(1, (count + PAGE_SIZE - 1) // PAGE_SIZE))
     history = []
     for m in moves.order_by("-effective_day", "-created_at", "-id")[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
-        visible = m.projeto_id is None or m.projeto_id in allowed_ids
         history.append({"id": m.pk, "warehouse_id": m.warehouse_id, "product_id": m.product_id,
                         "product": m.product.produto, "category": m.product.get_tipo_display(), "unit": m.unit,
                         "kind": m.kind, "quantity": str(m.quantity), "effective_date": m.effective_day.isoformat(),
-                        "created_at": m.created_at.isoformat(), "project": m.projeto.nome if visible and m.projeto_id else None,
-                        "restricted_project": not visible, "application": m.application_code if visible else None,
-                        "note": m.note if visible else None, "reversed": m.is_reversed, "reverses_id": m.reverses_id})
+                        "created_at": m.created_at.isoformat(), "project": m.projeto.nome if m.projeto_id else None,
+                        "restricted_project": False, "application": m.application_code,
+                        "note": m.note, "reversed": m.is_reversed, "reverses_id": m.reverses_id})
     return Response({"farms": farms, "warehouses": list(meta.values()), "selected_warehouse_ids": ids,
                      "categories": [{"id": k, "name": v} for k, v in categories.items()],
                      "balances": result, "movements": history, "page": page, "page_size": PAGE_SIZE, "movement_count": count})

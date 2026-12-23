@@ -1,10 +1,11 @@
 from decimal import Decimal
 from uuid import uuid4
 from unittest.mock import patch
+from types import SimpleNamespace
 from django.test import TestCase
 from rest_framework.test import APIRequestFactory
 from diamante.models import Fazenda, Projeto, Defensivo, FarmWarehouse, FarmWarehouseProject, FarmStockBalance, FarmStockMovement
-from diamante.farm_applicacoes import stock_overview
+from diamante.farm_applicacoes import management, stock_overview
 
 
 class FarmStockOverviewTests(TestCase):
@@ -44,14 +45,40 @@ class FarmStockOverviewTests(TestCase):
         response = self.call({"warehouse_ids":str(self.w1.pk),"start_date":"2026-12-02"},projects=[self.p1.pk])
         self.assertEqual(response.status_code,200)
         self.assertEqual(Decimal(response.data["balances"][0]["quantity"]),Decimal("100.125"))
-        self.assertEqual(response.data["movement_count"],1)
-        self.assertTrue(response.data["movements"][0]["restricted_project"])
-        self.assertIsNone(response.data["movements"][0]["note"])
+        self.assertEqual(response.data["movement_count"],0)
+        self.assertEqual(response.data["movements"],[])
+        authorized = self.call({"warehouse_ids":str(self.w1.pk)}, projects=[self.p1.pk])
+        self.assertEqual(authorized.data["movement_count"],1)
+        self.assertEqual(authorized.data["movements"][0]["project"],self.p1.nome)
         self.assertEqual(self.call({"warehouse_ids":str(self.w3.pk)}).status_code,403)
         self.assertEqual(self.call({"farm_ids":str(self.other.pk)}).status_code,403)
         self.assertEqual(self.call({"farm_ids":""}).data["balances"],[])
         self.assertEqual(self.call(claim=False).status_code,403)
         self.assertEqual(self.call({"start_date":"2026-12-10","end_date":"2026-12-01"}).status_code,400)
+
+    def test_actual_claims_scope_with_shared_warehouse(self):
+        Projeto.objects.filter(pk__in=[self.p1.pk,self.p2.pk,self.p3.pk]).update(farm_applicacoes_enabled=True)
+        private = FarmWarehouse.objects.create(fazenda=self.farm, name="Only project 2")
+        FarmWarehouseProject.objects.create(warehouse=private, projeto=self.p2)
+        FarmStockMovement.objects.create(warehouse=self.w1, projeto=None, product=self.product, unit="l", kind="entry",
+            quantity=1, balance_after=1, operation_id=uuid4(), actor_uid="test", note="warehouse entry", movement_date="2026-12-03")
+        user = SimpleNamespace(custom_claims={"canAccessFarmApplicacoes":True,"canManageFarmStock":True,
+            "projetosLiberados":[self.p1.nome]})
+        # Do not mock access(): exercise the real claim-to-project resolution.
+        with patch.object(management,"authenticated_user",return_value=user):
+            response = stock_overview.consolidated(self.factory.get("/"))
+            self.assertEqual(response.status_code,200)
+            self.assertEqual([f["id"] for f in response.data["farms"]],[self.farm.pk])
+            self.assertEqual({w["id"] for w in response.data["warehouses"]},{self.w1.pk,self.w2.pk})
+            self.assertEqual(response.data["movement_count"],2)
+            self.assertEqual({m["project"] for m in response.data["movements"]},{self.p1.nome,None})
+            forbidden = stock_overview.consolidated(self.factory.get("/",{"warehouse_ids":str(private.pk)}))
+            self.assertEqual(forbidden.status_code,403)
+            user.custom_claims["projetosLiberados"] = []
+            empty = stock_overview.consolidated(self.factory.get("/"))
+            self.assertEqual(empty.status_code,200)
+            for key in ("farms","warehouses","balances","movements"):
+                self.assertEqual(empty.data[key],[])
 
     def test_zero_net_balance_hidden_without_hiding_movements(self):
         FarmStockBalance.objects.filter(warehouse=self.w2).update(quantity=Decimal("-100.125"))
