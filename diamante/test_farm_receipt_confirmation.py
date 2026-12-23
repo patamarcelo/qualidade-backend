@@ -62,29 +62,26 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.warehouse.refresh_from_db()
         self.assertIsNotNone(self.warehouse.stock_enabled_at)
 
-    def test_unknown_unit_requires_verified_admin_review(self):
+    def test_unknown_unit_and_old_null_reference_use_fiscal_quantity(self):
         self.second.unit = ""
-        self.second.save(update_fields=["unit"])
-        response = self.confirmation(self.second, self.solid, 120)
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(FarmStockMovement.objects.exists())
+        self.second.expected_quantity = None
+        self.second.source = {"fiscal_unit": "BD"}
+        self.second.save(update_fields=["unit", "expected_quantity", "source"])
         self.assertEqual(self.revision(admin=False).status_code, 403)
-        revised = self.revision()
-        self.assertEqual(revised.status_code, 200)
-        self.second.refresh_from_db()
-        self.assertEqual(self.second.unit, "kg")
-        self.assertEqual(self.second.fiscal_quantity, Decimal("120"))
-        self.assertFalse(FarmStockMovement.objects.exists())
-        self.receipt.refresh_from_db()
-        self.assertEqual(self.receipt.destination_audit[-1]["before"]["unit"], "")
+        self.assertEqual(Decimal(receipts.serialize(self.receipt)["items"][1]["expected_quantity"]), Decimal("120"))
         self.assertEqual(self.confirmation(self.first, self.liquid, 220).status_code, 200)
         complete = self.confirmation(self.second, self.solid, 120)
         self.assertEqual(complete.status_code, 200)
         self.assertEqual(complete.data["status"], "received")
-        self.assertEqual(sum(i["confirmed"] for i in complete.data["items"]), 2)
-        self.assertEqual(FarmStockBalance.objects.get(product=self.solid).quantity, Decimal("120"))
+        self.second.refresh_from_db()
+        self.assertEqual(self.second.expected_quantity, Decimal("120"))
+        self.assertEqual(self.second.movement.unit, "kg")
+        self.assertEqual(self.second.fiscal_quantity, Decimal("120"))
+        self.assertEqual(self.second.source["fiscal_unit"], "BD")
+        row = next(i for i in complete.data["items"] if i["id"] == self.second.pk)
+        self.assertEqual(row["fiscal_unit"], "BD")
+        self.assertEqual(row["received_unit"], "kg")
         self.assertEqual(self.revision().status_code, 400)
-
 
     def test_liters_to_kg_one_to_one_preserves_fiscal_unit(self):
         self.assertEqual(self.confirmation(self.first, self.liquid, 220).status_code, 200)
@@ -113,11 +110,8 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         self.assertEqual(row["received_unit"], "l")
         self.assertFalse(FarmStockMovement.objects.exists())
 
-    def test_other_unit_or_numeric_divergence_still_checked(self):
+    def test_numeric_divergence_still_checked(self):
         self.second.unit = "un"
-        self.second.save(update_fields=["unit"])
-        self.assertEqual(self.confirmation(self.second, self.solid, 120).status_code, 400)
-        self.second.unit = "l"
         self.second.save(update_fields=["unit"])
         self.assertEqual(self.confirmation(self.second, self.solid, 121).status_code, 400)
         self.assertEqual(self.confirmation(self.second, self.solid, 110).status_code, 400)
@@ -127,3 +121,12 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         from diamante.farm_applicacoes.receipt_services import suggest_product
         self.second.source = {"sucesso": True, "retorno_parsed": {"input_id": self.solid.id_farmbox}}
         self.assertEqual(suggest_product(self.second), self.solid)
+
+
+    def test_callback_multipliers_do_not_change_fiscal_numeric_reference(self):
+        from diamante.farm_applicacoes.receipt_services import normalize_item
+        row = {"produto": "00001", "produto_desc": "Produto", "nf_quantidade": "12",
+               "sucesso": True, "retorno_parsed": {"unit": "BD", "quantity": 240}}
+        item = normalize_item(row, 1)
+        self.assertEqual(item["expected_quantity"], Decimal("12"))
+        self.assertEqual(item["source"], row)

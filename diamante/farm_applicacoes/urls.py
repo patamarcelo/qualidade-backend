@@ -1,5 +1,5 @@
 from django.urls import path
-from . import management, stock, receipts
+from . import management, stock, receipts, stock_overview
 
 urlpatterns = [
     path("receipts/count/", receipts.global_pending_count),
@@ -13,6 +13,7 @@ urlpatterns = [
     path("projects/<int:project_id>/receipts/<int:receipt_id>/confirm/", receipts.confirm),
     path("projects/<int:project_id>/receipts/<int:receipt_id>/revise-item/", receipts.revise_item),
     path("catalog/products/", management.products_catalog),
+    path("stock/consolidated/", stock_overview.consolidated),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/", stock.stock),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/movements/<int:movement_id>/reverse/", stock.reverse),
     path("projects/<int:project_id>/warehouses/<int:warehouse_id>/stock/movements/<int:movement_id>/edit/", stock.edit),

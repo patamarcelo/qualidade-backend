@@ -44,11 +44,9 @@ def normalize_item(row, index):
         raise ValidationError("Quantidade fiscal deve ser positiva.")
     unit = returned.get("unit")
     unit = unit if unit in UNITS.values() else ""
-    expected = None
-    if unit and returned.get("quantity") is not None:
-        n = decimal_value(returned["quantity"], "Quantidade FarmBox")
-        if n == fiscal_qty:
-            expected = n
+    # Operational convention: the NF numeric quantity is the reference,
+    # regardless of packaging unit or an external conversion/multiplier.
+    expected = fiscal_qty
     return {
         "item_index": index,
         "protheus_code": code(row.get("produto"), "Produto", 80),
@@ -60,10 +58,31 @@ def normalize_item(row, index):
     }
 
 
+def receipt_reference(item):
+    """Older pending rows may have NULL reference; preserve explicit revisions."""
+    return item.expected_quantity if item.expected_quantity is not None else item.fiscal_quantity
+
+
+def receipt_fiscal_unit(item):
+    source = item.source if isinstance(item.source, dict) else {}
+    for key in ("fiscal_unit", "nf_unidade", "unidade_fiscal", "unidade", "unit"):
+        value = source.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    returned = source.get("retorno_parsed", source.get("retorno"))
+    if isinstance(returned, str):
+        try:
+            returned = json.loads(returned)
+        except ValueError:
+            returned = {}
+    if isinstance(returned, dict) and isinstance(returned.get("unit"), str):
+        return returned["unit"] or item.unit
+    return item.unit
+
+
 def receipt_units_compatible(fiscal_unit, stock_unit):
-    """Business convention: L and kg use the same numeric count for receipts."""
-    return bool(fiscal_unit and stock_unit and (
-        fiscal_unit == stock_unit or {fiscal_unit, stock_unit} == {"l", "kg"}))
+    """Receipt quantities follow the registered stock unit; no package conversion."""
+    return stock_unit in UNITS.values()
 
 
 def suggest_product(item):
@@ -77,7 +96,7 @@ def suggest_product(item):
     if not isinstance(returned, dict) or source.get("sucesso") is not True:
         return None
     pid = returned.get("input_id")
-    if type(pid) is not int or pid <= 0 or not item.unit:
+    if type(pid) is not int or pid <= 0:
         return None
     products = Defensivo.objects.filter(id_farmbox=pid, ativo=True,
         unidade_medida__in=[k for k,v in UNITS.items() if receipt_units_compatible(item.unit, v)]).exclude(tipo="operacao")

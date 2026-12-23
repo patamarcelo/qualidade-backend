@@ -123,6 +123,6 @@ def import_xml(raw, warehouse_id, origin_branch, reason, actor_uid):
         FarmStockReceiptItem.objects.create(receipt=receipt, item_index=row["item_index"],
             protheus_code=row["protheus_code"], description=row["description"],
             fiscal_quantity=row["fiscal_quantity"], fiscal_value=row["fiscal_value"],
-            expected_quantity=row["fiscal_quantity"] if row["unit"] else None,
+            expected_quantity=row["fiscal_quantity"],
             unit=row["unit"], source=row)
     return receipt
