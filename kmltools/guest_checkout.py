@@ -1,9 +1,7 @@
 """Guest single-export checkout, isolated from account credits and subscriptions."""
-import html
 import logging
 import os
 
-import requests
 import stripe
 from django.core import signing
 from django.core.files.storage import default_storage
@@ -83,8 +81,11 @@ def _return_url(job_id, session_id="{CHECKOUT_SESSION_ID}"):
     return f"{_site()}/?guest_checkout=success&job_id={job_id}&session_id={session_id}"
 
 
-def _signed_url(job_id, session_id):
-    token = signing.dumps({"job": str(job_id), "session": session_id}, salt=SALT)
+def _signed_url(job_id, session_id, *, source=None):
+    payload = {"job": str(job_id), "session": session_id}
+    if source == "email":
+        payload["source"] = "email"
+    token = signing.dumps(payload, salt=SALT)
     return f"{_api()}/billing/guest-file/{token}/"
 
 
@@ -99,54 +100,36 @@ def _session_matches(session, job, state):
     )
 
 
-def fulfill_guest_session(session):
+def fulfill_guest_session(session, *, notify=True):
     """Idempotent fulfillment; only Stripe-verified paid sessions may unlock."""
+    from .newservices.guest_email import capture_customer_details, prepare_notifications, queue_notifications
+
     metadata = session.get("metadata") or {}
     if metadata.get("kind") != KIND or not metadata.get("job_id"):
         return False
     with transaction.atomic():
         job = KMLMergeJob.objects.select_for_update().filter(pk=metadata["job_id"]).first()
-        if not job or job.status != KMLMergeJob.STATUS_SUCCESS:
+        if not job or job.status != KMLMergeJob.STATUS_SUCCESS or not job.storage_path:
             return False
         state = _state(job)
         if not _session_matches(session, job, state):
             return False
-        if not state.get("paid_at"):
+        newly_paid = not state.get("paid_at")
+        if newly_paid:
             state.update(paid_at=_now(), amount_total=session.get("amount_total"), currency=session.get("currency"))
-            _save(job, state, "payment_confirmed")
             if not job.download_unlocked:
                 job.download_unlocked = True
                 job.download_unlocked_at = timezone.now()
                 job.download_unlock_source = KIND
                 job.save(update_fields=["download_unlocked", "download_unlocked_at", "download_unlock_source"])
-    # Transactional recovery email. No BCC, no uploaded geometry or inputs attached.
-    email = (session.get("customer_details") or {}).get("email")
-    key = os.getenv("RESEND_EMAIL_API_KEY_KMLUNIFIER")
-    if email and key and not state.get("email_sent_at"):
-        try:
-            url = html.escape(_signed_url(job.pk, session["id"]), quote=True)
-            response = requests.post(
-                "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {key}", "Idempotency-Key": f"kml-guest-{session['id']}"},
-                json={
-                    "from": os.getenv("KML_DEFAULT_FROM", "KML Unifier <team@kmlunifier.com>"),
-                    "to": [email],
-                    "subject": "Your KML Unifier export is ready",
-                    "html": f'<h2>Your payment is confirmed</h2><p>Your merged KML is ready.</p><p><a href="{url}">Download your KML</a></p><p>This private link is valid for 30 days. Need help? contact@kmlunifier.com</p>',
-                },
-                timeout=8,
-            )
-            response.raise_for_status()
-            with transaction.atomic():
-                locked = KMLMergeJob.objects.select_for_update().get(pk=job.pk)
-                state = _state(locked)
-                state["email_sent_at"] = _now()
-                _save(locked, state, "recovery_email_sent")
-        except Exception:
-            logger.warning("Guest recovery email failed for job %s", job.pk, exc_info=True)
-            with transaction.atomic():
-                locked = KMLMergeJob.objects.select_for_update().get(pk=job.pk)
-                _save(locked, event="recovery_email_failed")
+        capture_customer_details(state, session)
+        # Do not retroactively email older purchases just because Stripe replays
+        # a webhook. Administrators can explicitly reconcile/retry them.
+        if notify and (newly_paid or state.get("notifications")):
+            prepare_notifications(state)
+        _save(job, state, "payment_confirmed")
+        if notify and state.get("notifications"):
+            transaction.on_commit(lambda job_id=job.pk: queue_notifications(job_id))
     return True
 
 
@@ -242,6 +225,9 @@ class GuestPaymentView(APIView):
             except Exception:
                 logger.exception("Guest payment verification failed for job %s", job_id)
                 return Response({"detail": "Could not verify payment. Please try again."}, status=502)
+        elif state.get("notifications"):
+            from .newservices.guest_email import queue_notifications
+            queue_notifications(job_id)
         return Response({"download_url": _signed_url(job_id, session_id)})
 
 
@@ -264,7 +250,10 @@ class GuestFileView(APIView):
                 job.last_downloaded_at = now
                 job.download_count += 1
                 job.save(update_fields=["first_downloaded_at", "last_downloaded_at", "download_count"])
-                _save(job, event="file_downloaded")
+                if payload.get("source") == "email":
+                    state["email_download_count"] = state.get("email_download_count", 0) + 1
+                    state["email_last_downloaded_at"] = _now()
+                _save(job, state, event="file_downloaded")
         except (signing.BadSignature, KMLMergeJob.DoesNotExist, KeyError, ValueError, FileNotFoundError):
             raise Http404
         response = FileResponse(file, as_attachment=True, filename=f"kmlunifier-{job.pk}.kml", content_type="application/vnd.google-earth.kml+xml")

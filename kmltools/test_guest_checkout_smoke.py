@@ -2,7 +2,7 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 
@@ -29,6 +29,7 @@ from rest_framework.test import APIRequestFactory
 
 from kmltools import guest_checkout as guest
 from kmltools.models import KMLMergeJob
+from kmltools.newservices import guest_email
 
 
 class GuestCheckoutSmoke(unittest.TestCase):
@@ -51,6 +52,7 @@ class GuestCheckoutSmoke(unittest.TestCase):
         self.env = patch.dict(os.environ, {
             "STRIPE_SECRET_KEY": "sk_test_fixture", "STRIPE_PRICE_ID_SINGLE_1": "price_fixture",
             "KML_GUEST_CHECKOUT_ENABLED": "true", "RESEND_EMAIL_API_KEY_KMLUNIFIER": "",
+            "KML_SALES_NOTIFICATION_EMAIL": "admin@example.com",
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -63,6 +65,9 @@ class GuestCheckoutSmoke(unittest.TestCase):
         self.throttle = patch.object(guest.GuestThrottle, "allow_request", return_value=True)
         self.throttle.start()
         self.addCleanup(self.throttle.stop)
+        self.queue = patch.object(guest_email, "queue_notifications")
+        self.queue_mock = self.queue.start()
+        self.addCleanup(self.queue.stop)
 
     def post(self, view, data=None, anon="smoke-browser"):
         req = self.factory.post("/", data or {}, format="json", HTTP_X_ANON_ID=anon)
@@ -130,6 +135,156 @@ class GuestCheckoutSmoke(unittest.TestCase):
         self.job.refresh_from_db()
         self.assertEqual(self.job.download_count, 1)
         self.assertEqual(guest.GuestFileView.as_view()(self.factory.get("/"), token=token+"tampered").status_code, 404)
+
+    def live_session(self, email="buyer@example.com"):
+        session = self.session(paid=True)
+        session.update(livemode=True, customer_details={"email": email}, payment_intent="pi_test")
+        return session
+
+    def state(self):
+        self.job.refresh_from_db()
+        return guest._state(self.job)
+
+    def accepted(self):
+        response = Mock()
+        response.json.return_value = {"id": "15e6e9ee-1c10-4cc3-9a19-1e49e32fa184"}
+        return response
+
+    def test_live_payment_persists_email_and_queues_after_unlock(self):
+        self.start()
+        with patch.object(guest_email.requests, "post") as post:
+            self.assertTrue(guest.fulfill_guest_session(self.live_session()))
+            post.assert_not_called()
+        self.queue_mock.assert_called_once_with(self.job.pk)
+        state = self.state()
+        self.assertEqual(state["customer_email"], "buyer@example.com")
+        self.assertTrue(self.job.download_unlocked)
+        self.assertIsNone(self.job.user_id)
+        self.assertEqual(state["notifications"]["customer"]["status"], "pending")
+        self.assertEqual(state["notifications"]["admin"]["status"], "pending")
+
+    def test_two_independent_emails_and_signed_email_link_no_duplicates(self):
+        self.start()
+        guest.fulfill_guest_session(self.live_session())
+        with patch.dict(os.environ, {"RESEND_EMAIL_API_KEY_KMLUNIFIER": "fixture"}), patch.object(
+            guest_email.requests, "post", return_value=self.accepted()
+        ) as post:
+            guest_email.process_notifications(self.job.pk)
+            guest.fulfill_guest_session(self.live_session())
+            guest_email.process_notifications(self.job.pk)
+            self.assertEqual(post.call_count, 2)
+            customer, admin = [call.kwargs for call in post.call_args_list]
+            self.assertEqual(customer["json"]["to"], ["buyer@example.com"])
+            self.assertEqual(admin["json"]["to"], ["admin@example.com"])
+            self.assertNotIn("bcc", customer["json"])
+            self.assertNotIn("guest-file", admin["json"]["html"])
+            self.assertIn("US$ 3.99", admin["json"]["html"])
+            self.assertNotEqual(customer["headers"]["Idempotency-Key"], admin["headers"]["Idempotency-Key"])
+        state = self.state()
+        self.assertEqual(state["notifications"]["customer"]["status"], "sent")
+        self.assertEqual(state["notifications"]["admin"]["status"], "sent")
+        self.assertTrue(self.job.download_email_sent_at)
+        import re
+        token = re.search(r'/guest-file/([^/]+)/', customer["json"]["html"]).group(1)
+        response = guest.GuestFileView.as_view()(self.factory.get("/"), token=token)
+        self.assertEqual(response.status_code, 200)
+        response.close()
+        self.assertEqual(self.state()["email_download_count"], 1)
+        self.assertEqual(self.job.download_count, 1)
+
+    def test_failure_does_not_block_download_or_admin_and_retries_same_request(self):
+        self.start()
+        guest.fulfill_guest_session(self.live_session())
+        with patch.dict(os.environ, {"RESEND_EMAIL_API_KEY_KMLUNIFIER": "fixture"}), patch.object(
+            guest_email.requests, "post",
+            side_effect=[guest_email.requests.Timeout(), self.accepted(), self.accepted()]
+        ) as post, patch.object(guest_email.time, "sleep"):
+            guest_email.process_notifications(self.job.pk)
+            self.assertEqual(post.call_count, 3)
+            first, admin, retried = [call.kwargs for call in post.call_args_list]
+            self.assertEqual(first["json"], retried["json"])
+            self.assertEqual(first["headers"], retried["headers"])
+            self.assertEqual(admin["json"]["to"], ["admin@example.com"])
+        state = self.state()
+        self.assertTrue(self.job.download_unlocked)
+        self.assertEqual(state["notifications"]["customer"]["attempts"], 2)
+        self.assertEqual(state["notifications"]["customer"]["status"], "sent")
+
+    def test_missing_buyer_email_still_sends_admin_and_fallback_email(self):
+        self.start()
+        guest.fulfill_guest_session(self.live_session(email=None))
+        with patch.dict(os.environ, {"RESEND_EMAIL_API_KEY_KMLUNIFIER": "fixture"}), patch.object(
+            guest_email.requests, "post", return_value=self.accepted()
+        ) as post:
+            guest_email.process_notifications(self.job.pk)
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.kwargs["json"]["to"], ["admin@example.com"])
+            self.assertEqual(self.state()["notifications"]["customer"]["status"], "blocked")
+            session = self.live_session(email=None)
+            session["customer_email"] = "fallback@example.com"
+            guest.fulfill_guest_session(session)
+            guest_email.process_notifications(self.job.pk)
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args.kwargs["json"]["to"], ["fallback@example.com"])
+
+    def test_test_mode_no_email_and_unpaid_no_queue(self):
+        self.start()
+        session = self.live_session()
+        session["livemode"] = False
+        guest.fulfill_guest_session(session)
+        self.queue_mock.assert_not_called()
+        self.assertNotIn("notifications", self.state())
+        self.assertFalse(guest_email.retry_guest_notifications(self.job.pk))
+
+    def test_reconcile_old_sale_does_not_email_and_legacy_sent_is_preserved(self):
+        self.start()
+        guest.fulfill_guest_session(self.session(paid=True))
+        with guest.transaction.atomic():
+            locked = KMLMergeJob.objects.select_for_update().get(pk=self.job.pk)
+            state = guest._state(locked)
+            state["email_sent_at"] = guest._now()
+            guest._save(locked, state)
+        self.job.refresh_from_db()
+        with patch.object(guest_email.stripe.checkout.Session, "retrieve", return_value=self.live_session()):
+            self.assertTrue(guest_email.reconcile_guest_payment(self.job))
+        self.queue_mock.assert_not_called()
+        state = self.state()
+        self.assertEqual(state["customer_email"], "buyer@example.com")
+        self.assertNotIn("notifications", state)
+        self.assertTrue(guest_email.retry_guest_notifications(self.job.pk))
+        self.assertEqual(self.state()["notifications"]["customer"]["status"], "sent")
+        with patch.dict(os.environ, {"RESEND_EMAIL_API_KEY_KMLUNIFIER": "fixture"}), patch.object(
+            guest_email.requests, "post", return_value=self.accepted()
+        ) as post:
+            guest_email.process_notifications(self.job.pk)
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.kwargs["json"]["to"], ["admin@example.com"])
+            self.assertTrue(guest_email.retry_guest_notifications(self.job.pk, resend_customer=True))
+            guest_email.process_notifications(self.job.pk, ("customer",))
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args.kwargs["json"]["to"], ["buyer@example.com"])
+
+    def test_delivery_refresh_is_read_only(self):
+        self.start()
+        guest.fulfill_guest_session(self.live_session())
+        with patch.dict(os.environ, {"RESEND_EMAIL_API_KEY_KMLUNIFIER": "fixture"}), patch.object(
+            guest_email.requests, "post", return_value=self.accepted()
+        ) as post:
+            guest_email.process_notifications(self.job.pk)
+            response = Mock()
+            response.json.return_value = {"last_event": "delivered"}
+            with patch.object(guest_email.requests, "get", return_value=response) as get:
+                self.assertEqual(guest_email.refresh_guest_delivery_status(self.job.pk), 2)
+                self.assertEqual(get.call_count, 2)
+            self.assertEqual(post.call_count, 2)
+        self.assertEqual(self.state()["notifications"]["customer"]["last_event"], "delivered")
+
+    def test_concurrent_claim_does_not_send_twice(self):
+        self.start()
+        guest.fulfill_guest_session(self.live_session())
+        with patch.dict(os.environ, {"RESEND_EMAIL_API_KEY_KMLUNIFIER": "fixture"}):
+            self.assertIsNotNone(guest_email._claim(self.job.pk, "customer"))
+            self.assertIsNone(guest_email._claim(self.job.pk, "customer"))
 
 
 if __name__ == "__main__":
