@@ -26,6 +26,10 @@ from django.contrib import messages
 from django.shortcuts import redirect
 from django.utils.http import url_has_allowed_host_and_scheme
 
+from .newservices.guest_email import (
+    reconcile_guest_payment, retry_guest_notifications, refresh_guest_delivery_status,
+)
+from .guest_checkout import GUEST_KEY, KIND
 from .newservices.recovery_email import (
     get_kml_recovery_block_reason,
     send_kml_ready_recovery_email,
@@ -321,6 +325,7 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
         "download_state",
         "conversion_stage",
         "recovery_email_action",
+        "guest_sale_email",
         "merge_preview_button",
         "visitor_country_name",
         "visitor_ip",
@@ -353,6 +358,14 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
         "visitor_country_name",
         "user__email",
         "user__username",
+        "metrics__guest_checkout_v1__customer_email",
+    )
+
+    actions = (
+        "reconcile_guest_checkout_email",
+        "refresh_guest_email_delivery",
+        "retry_pending_guest_emails",
+        "resend_guest_customer_link",
     )
 
     autocomplete_fields = ("user",)
@@ -477,7 +490,10 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
             super()
             .get_queryset(request)
             .select_related("user")
-            .annotate(conversion_data=KeyTransform("conversion_v1", "metrics"))
+            .annotate(
+                conversion_data=KeyTransform("conversion_v1", "metrics"),
+                guest_data=KeyTransform(GUEST_KEY, "metrics"),
+            )
             .defer(
                 "metrics",
                 "input_filenames",
@@ -538,7 +554,15 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
         return response
     
 
+    def _guest_data(self, obj):
+        if hasattr(obj, "guest_data"):
+            return obj.guest_data or {}
+        return (obj.metrics or {}).get(GUEST_KEY) or {}
+
     def user_email(self, obj):
+        guest_email = self._guest_data(obj).get("customer_email")
+        if guest_email:
+            return guest_email
         return obj.user.email if obj.user else "—"
     user_email.short_description = "Email"
     user_email.admin_order_field = "user__email"
@@ -785,7 +809,63 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
         return custom_urls + urls
     
 
+    def _guest_email_status(self, obj, channel):
+        state = self._guest_data(obj)
+        if not state.get("paid_at"):
+            return "—"
+        record = (state.get("notifications") or {}).get(channel) or {}
+        sent = record.get("sent_at") or (state.get("email_sent_at") if channel == "customer" else None)
+        status = record.get("status") or ("sent" if sent else "not recorded")
+        labels = {
+            "sent": "Sent", "sending": "Sending", "pending": "Pending",
+            "failed": "Failed", "blocked": "Blocked", "review": "Review",
+            "not recorded": "Not recorded",
+        }
+        label = labels.get(status, status)
+        delivery = record.get("last_event") if status == "sent" else None
+        if delivery:
+            label = delivery.replace("_", " ").capitalize()
+        color = "#166534" if status == "sent" else "#92400e" if status in ("blocked", "failed", "review") else "#4b5563"
+        if delivery in ("bounced", "failed", "complained", "delivery_delayed", "suppressed"):
+            color = "#92400e"
+        detail = record.get("error") or sent or "Use the guest email admin actions to reconcile/retry."
+        if channel == "customer" and state.get("email_download_count"):
+            label += f" · Link {state['email_download_count']}x"
+        return format_html('<span title="{}" style="color:{};font-weight:700;white-space:nowrap;">{}</span>', detail, color, label)
+
+    @admin.display(description="Sale email")
+    def guest_sale_email(self, obj):
+        return self._guest_email_status(obj, "admin") if obj.download_unlock_source == KIND else "—"
+
+    @admin.action(permissions=["change"], description="Guest: recover customer email from Stripe (no email sent)")
+    def reconcile_guest_checkout_email(self, request, queryset):
+        total = 0
+        for obj in queryset.filter(download_unlock_source=KIND):
+            try:
+                total += bool(reconcile_guest_payment(obj))
+            except Exception:
+                self.message_user(request, f"Could not reconcile job {obj.pk}.", level=messages.ERROR)
+        self.message_user(request, f"Stripe sessions reconciled: {total}. No email sent.")
+
+    @admin.action(permissions=["change"], description="Guest: check email delivery status in Resend (no email sent)")
+    def refresh_guest_email_delivery(self, request, queryset):
+        total = sum(refresh_guest_delivery_status(obj.pk) for obj in queryset.filter(download_unlock_source=KIND))
+        self.message_user(request, f"Resend email delivery statuses updated: {total}. No email sent.")
+
+    @admin.action(permissions=["change"], description="Guest: send/retry pending customer and sale emails")
+    def retry_pending_guest_emails(self, request, queryset):
+        total = sum(bool(retry_guest_notifications(obj.pk)) for obj in queryset.filter(download_unlock_source=KIND))
+        self.message_user(request, f"Guest jobs queued: {total}. Check email status for results.")
+
+    @admin.action(permissions=["change"], description="Guest: explicitly resend private link to customer")
+    def resend_guest_customer_link(self, request, queryset):
+        total = sum(bool(retry_guest_notifications(obj.pk, resend_customer=True)) for obj in queryset.filter(download_unlock_source=KIND))
+        self.message_user(request, f"Customer links queued: {total}. Check email status for results.")
+
     def recovery_email_action(self, obj):
+        if obj.download_unlock_source == KIND and self._guest_data(obj).get("paid_at"):
+            return self._guest_email_status(obj, "customer")
+
         if not obj.pk:
             return "—"
 
