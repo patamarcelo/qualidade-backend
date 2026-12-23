@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, NotFound, APIException, ValidationError
 from diamante.models import Projeto, Plantio
 from .services import operational_id
+from .application_counts import count_open_applications
 from qualidade_project.mongo_api import conect_mongo_db
 from .firebase import get_farm_firebase_app
 
@@ -110,6 +111,22 @@ def projects(request):
     permissions["farmApplicacoesOnly"] = claims.get("farmApplicacoesOnly") is True
     return Response({"permissions": permissions,
                      "projects": [{"id": p.pk, "name": p.nome, "farm": str(p.fazenda)} for p in allowed]})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def application_counts(request):
+    _, allowed = access(request)
+    projects = list(allowed.values_list("pk", "nome"))
+    if not projects:
+        return Response({"by_project": {}})
+    collection = conect_mongo_db()[0]
+    try:
+        counts = count_open_applications(collection, projects)
+    finally:
+        collection.database.client.close()
+    return Response({"by_project": counts})
 
 
 @api_view(["GET"])

@@ -2,6 +2,7 @@ from django.urls import path
 from . import management, stock, receipts, stock_overview
 
 urlpatterns = [
+    path("applications/count/", management.application_counts),
     path("receipts/count/", receipts.global_pending_count),
     path("receipts/xml/preview/", receipts.xml_preview),
     path("receipts/xml/import/", receipts.xml_import),
