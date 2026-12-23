@@ -153,8 +153,7 @@ def pending_report(request, project_id):
         data = serialize(receipt)
         data["total_items"] = len(data["items"])
         data["confirmed_items"] = sum(1 for item in data["items"] if item["confirmed"])
-        data["items"] = [item for item in data["items"] if not item["confirmed"]]
-        if data["items"]:
+        if data["confirmed_items"] < data["total_items"]:
             result.append(data)
     return Response({"scope": scope_name, "receipts": result})
 

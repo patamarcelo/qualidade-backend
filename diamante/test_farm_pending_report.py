@@ -38,7 +38,7 @@ class PendingReceiptReportTests(TestCase):
             return receipts.pending_report(self.api.get("/",params or {}),self.project.pk)
 
     def test_scope_partial_and_requisition(self):
-        r=self.receipt(self.w1,"NF-1",status="partial");self.item(r,1,True);pending=self.item(r,2)
+        r=self.receipt(self.w1,"NF-1",status="partial");confirmed=self.item(r,1,True);pending=self.item(r,2)
         req=self.receipt(self.w2,"REQ-1",manual=True);self.item(req,1)
         hidden=self.receipt(self.other,"NF-PRIVATE");self.item(hidden,1)
         done=self.receipt(self.w1,"NF-DONE",status="received");self.item(done,1,True)
@@ -46,7 +46,10 @@ class PendingReceiptReportTests(TestCase):
         self.assertEqual({row["document"] for row in all_rows},{"NF-1","REQ-1"})
         nf=next(row for row in all_rows if row["id"]==r.pk)
         self.assertEqual(nf["confirmed_items"],1);self.assertEqual(nf["total_items"],2)
-        self.assertEqual([item["id"] for item in nf["items"]],[pending.pk])
+        self.assertEqual([item["id"] for item in nf["items"]],[confirmed.pk,pending.pk])
+        self.assertTrue(nf["items"][0]["confirmed"])
+        self.assertEqual(nf["items"][0]["received_quantity"],"10.000000")
+        self.assertFalse(nf["items"][1]["confirmed"])
         self.assertEqual([row["id"] for row in self.report({"warehouse_id":self.w2.pk}).data["receipts"]],[req.pk])
         self.assertEqual(self.report({"warehouse_id":self.other.pk}).status_code,404)
 
