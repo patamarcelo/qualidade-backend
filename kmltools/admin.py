@@ -837,7 +837,7 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
     def guest_sale_email(self, obj):
         return self._guest_email_status(obj, "admin") if obj.download_unlock_source == KIND else "—"
 
-    @admin.action(description="Guest: recover customer email from Stripe (no email sent)")
+    @admin.action(permissions=["change"], description="Guest: recover customer email from Stripe (no email sent)")
     def reconcile_guest_checkout_email(self, request, queryset):
         total = 0
         for obj in queryset.filter(download_unlock_source=KIND):
@@ -847,17 +847,17 @@ class KMLMergeJobAdmin(admin.ModelAdmin):
                 self.message_user(request, f"Could not reconcile job {obj.pk}.", level=messages.ERROR)
         self.message_user(request, f"Stripe sessions reconciled: {total}. No email sent.")
 
-    @admin.action(description="Guest: check email delivery status in Resend (no email sent)")
+    @admin.action(permissions=["change"], description="Guest: check email delivery status in Resend (no email sent)")
     def refresh_guest_email_delivery(self, request, queryset):
         total = sum(refresh_guest_delivery_status(obj.pk) for obj in queryset.filter(download_unlock_source=KIND))
         self.message_user(request, f"Resend email delivery statuses updated: {total}. No email sent.")
 
-    @admin.action(description="Guest: send/retry pending customer and sale emails")
+    @admin.action(permissions=["change"], description="Guest: send/retry pending customer and sale emails")
     def retry_pending_guest_emails(self, request, queryset):
         total = sum(bool(retry_guest_notifications(obj.pk)) for obj in queryset.filter(download_unlock_source=KIND))
         self.message_user(request, f"Guest jobs queued: {total}. Check email status for results.")
 
-    @admin.action(description="Guest: explicitly resend private link to customer")
+    @admin.action(permissions=["change"], description="Guest: explicitly resend private link to customer")
     def resend_guest_customer_link(self, request, queryset):
         total = sum(bool(retry_guest_notifications(obj.pk, resend_customer=True)) for obj in queryset.filter(download_unlock_source=KIND))
         self.message_user(request, f"Customer links queued: {total}. Check email status for results.")
