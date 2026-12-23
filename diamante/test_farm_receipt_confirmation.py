@@ -130,3 +130,56 @@ class FarmReceiptConfirmationTests(TransactionTestCase):
         item = normalize_item(row, 1)
         self.assertEqual(item["expected_quantity"], Decimal("12"))
         self.assertEqual(item["source"], row)
+
+    def reopen_line(self, item, stamp=None, admin=True, **extra):
+        item.refresh_from_db()
+        data = {"confirm_reverse": True, "reason": "Wrong product",
+                "expected_confirmations": {str(item.pk): stamp if stamp is not None else
+                                           (item.confirmed_at.isoformat() if item.confirmed_at else "")}, **extra}
+        request = self.client_api.post("/", data, format="json")
+        with patch.object(receipts, "authenticated_user", return_value=self.actor), patch.object(receipts, "access"), patch.object(receipts, "can_admin_fiscal_receipts", return_value=admin):
+            return receipts.reopen_item(request, receipt_id=self.receipt.pk, item_id=item.pk)
+
+    def test_reopen_only_one_product_and_reconfirm(self):
+        self.assertEqual(self.confirmation(self.first, self.liquid, 220).status_code, 200)
+        self.assertEqual(self.confirmation(self.second, self.liquid, 120).status_code, 200)
+        self.first.refresh_from_db()
+        first_movement = self.first.movement_id
+        self.second.refresh_from_db()
+        wrong_movement = self.second.movement_id
+        stamp = self.second.confirmed_at.isoformat()
+        self.assertEqual(self.reopen_line(self.second, admin=False).status_code, 403)
+        self.assertEqual(self.reopen_line(self.second, stamp="stale").status_code, 400)
+        result = self.reopen_line(self.second)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data["status"], "partial")
+        self.first.refresh_from_db()
+        self.second.refresh_from_db()
+        self.assertEqual(self.first.movement_id, first_movement)
+        self.assertIsNotNone(self.first.confirmed_at)
+        self.assertIsNone(self.second.confirmed_at)
+        self.assertIsNone(self.second.movement_id)
+        self.assertIsNone(self.second.product_id)
+        self.assertEqual(FarmStockBalance.objects.get(product=self.liquid).quantity, Decimal("220"))
+        self.assertEqual(FarmStockMovement.objects.filter(reverses_id=wrong_movement).count(), 1)
+        self.assertEqual(self.reopen_line(self.second, stamp=stamp).status_code, 400)
+        self.assertEqual(self.confirmation(self.second, self.solid, 120).status_code, 200)
+        self.assertEqual(FarmStockBalance.objects.get(product=self.solid).quantity, Decimal("120"))
+        self.assertEqual(self.reopen_line(self.second, stamp=stamp).status_code, 400)
+        self.receipt.refresh_from_db()
+        self.assertEqual(self.receipt.status, "received")
+        audit = next(a for a in self.receipt.destination_audit if a["action"] == "reopen_item")
+        self.assertEqual([a["item_id"] for a in audit["items"]], [self.second.pk])
+
+    def test_zero_receipt_completes_with_divergence_and_reopens_without_stock(self):
+        self.assertEqual(self.confirmation(self.first, self.liquid, 220).status_code, 200)
+        self.assertEqual(self.confirmation(self.second, self.solid, 0).status_code, 400)
+        response = self.confirmation(self.second, self.solid, 0, note="Produto não entregue")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "review")
+        self.assertTrue(all(i["confirmed"] for i in response.data["items"]))
+        self.assertEqual(FarmStockMovement.objects.count(), 1)
+        self.assertFalse(FarmStockBalance.objects.filter(product=self.solid).exists())
+        self.assertEqual(self.reopen_line(self.second).data["status"], "partial")
+        self.assertEqual(FarmStockMovement.objects.count(), 1)
+        self.assertEqual(self.reopen_line(self.first).data["status"], "pending")

@@ -264,6 +264,17 @@ def reopen(request, receipt_id):
         request.data.get("expected_confirmations")), True))
 
 
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def reopen_item(request, receipt_id, item_id):
+    actor = administrator(request)
+    if request.data.get("confirm_reverse") is not True:
+        raise ValidationError("Confirme o estorno do item.")
+    return Response(serialize(reopen_receipt(receipt_id, actor.uid, request.data.get("reason"),
+        request.data.get("expected_confirmations"), item_id=item_id), True))
+
+
 def accessible_warehouse_links(allowed):
     return FarmWarehouseProject.objects.filter(
         projeto_id__in=allowed.values("pk"), active=True,

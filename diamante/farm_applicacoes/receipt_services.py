@@ -205,15 +205,18 @@ def redirect_receipt(receipt_id, warehouse_id, actor_uid, reason, permanent=Fals
 
 
 @transaction.atomic
-def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations):
-    """Reverse confirmed lines and reopen without deleting fiscal history."""
+def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations, *, item_id=None):
+    """Reverse all confirmed lines, or one explicitly selected line, preserving history."""
     from .stock_bridge import pending_guard
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
         raise ValidationError("Informe a justificativa do estorno (até 1000 caracteres).")
     receipt = FarmStockReceipt.objects.select_for_update().filter(pk=receipt_id).first()
     if receipt is None or not receipt.warehouse_id:
         raise ValidationError("Recebimento sem destino válido.")
-    items = list(receipt.items.filter(confirmed_at__isnull=False).order_by("pk"))
+    confirmed = receipt.items.filter(confirmed_at__isnull=False)
+    if item_id is not None:
+        confirmed = confirmed.filter(pk=item_id)
+    items = list(confirmed.order_by("pk"))
     if not items:
         raise ValidationError("Nenhum item conferido para estornar.")
     current = {str(i.pk): i.confirmed_at.isoformat() for i in items}
@@ -254,9 +257,15 @@ def reopen_receipt(receipt_id, actor_uid, reason, expected_confirmations):
         item.confirmed_by = ""
         item.confirmed_at = None
         item.note = ""
-        item.save(update_fields=["movement", "received_quantity", "confirmed_by", "confirmed_at", "note"])
-    receipt.status = "pending"
-    receipt.destination_audit = [*receipt.destination_audit, {"action": "reopen",
+        fields = ["movement", "received_quantity", "confirmed_by", "confirmed_at", "note"]
+        if item_id is not None:
+            # Drop the previous manual product association. The normal fiscal
+            # suggestion may be offered again, but must be physically reconfirmed.
+            item.product = None
+            fields.append("product")
+        item.save(update_fields=fields)
+    receipt.status = "partial" if receipt.items.filter(confirmed_at__isnull=False).exists() else "pending"
+    receipt.destination_audit = [*receipt.destination_audit, {"action": "reopen_item" if item_id is not None else "reopen",
         "actor": actor_uid, "at": timezone.now().isoformat(), "warehouse_id": warehouse.pk,
         "reason": reason.strip(), "items": audit}]
     receipt.save(update_fields=["status", "destination_audit"])
