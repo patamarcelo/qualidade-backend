@@ -51,17 +51,45 @@ def parse_xml(raw):
             or issuer != key[6:20] or doc.zfill(9) != key[25:34] or series.zfill(3) != key[22:25]
             or key[20:22] != "55" or get(n,"n:ide/n:mod") != "55"):
         raise ValidationError("Identificação fiscal inconsistente.")
-    if (get(n,"n:ide/n:tpAmb") != "1" or get(p,"n:tpAmb") != "1"
+    # The operational export from some sources omits tpAmb in infProt.
+    # Accept only absence, never an explicitly conflicting or empty value.
+    protocol_env_node = p.find("n:tpAmb", NS)
+    protocol_env = get(p, "n:tpAmb")
+    if (get(n,"n:ide/n:tpAmb") != "1" or (protocol_env_node is not None and protocol_env != "1")
             or get(p,"n:cStat") != "100" or not get(p,"n:nProt")
             or get(n,"n:ide/n:finNFe") != "1"):
         raise ValidationError("NF-e normal de produção com protocolo de autorização obrigatório.")
+    warnings = []
+    if protocol_env_node is None:
+        warnings.append("O protocolo não informa tpAmb; a identificação da NF-e indica produção (1).")
+    if root.find("n:NFe/{http://www.w3.org/2000/09/xmldsig#}Signature", NS) is None:
+        warnings.append("XML sem assinatura digital. A autenticidade fiscal não foi verificada.")
     rows = []
+    details = n.findall("n:det", NS)
+    if len(details) > 999:
+        raise ValidationError("NF-e excede o limite de 999 itens.")
+    # Reserve all explicit indices first, so a missing index never collides
+    # with a valid number elsewhere in a partially indexed export.
     seen = set()
-    for det in n.findall("n:det", NS):
-        index = det.get("nItem", "")
+    for det in details:
+        index = det.get("nItem")
+        if index is None:
+            continue
         if not re.fullmatch(r"[0-9]{1,3}", index) or not int(index) or int(index) in seen:
             raise ValidationError("Índice fiscal inválido ou repetido.")
         seen.add(int(index))
+    inferred = 0
+    for position, det in enumerate(details, 1):
+        index = det.get("nItem")
+        missing_index = index is None
+        if missing_index:
+            # Prefer the order in the XML, falling back to the next free
+            # internal index. Do not modify the source XML.
+            index = position if position not in seen else next(i for i in range(1, 1000) if i not in seen)
+            seen.add(index)
+            inferred += 1
+        else:
+            index = int(index)
         qty = decimal_value(get(det,"n:prod/n:qCom"), "Quantidade")
         value = decimal_value(get(det,"n:prod/n:vProd"), "Valor")
         fiscal_unit = get(det,"n:prod/n:uCom").upper()
@@ -71,6 +99,10 @@ def parse_xml(raw):
         rows.append(dict(item_index=int(index), protheus_code=code(get(det,"n:prod/n:cProd"),"Produto",80),
             description=code(get(det,"n:prod/n:xProd"),"Descrição",300), fiscal_quantity=str(qty),
             fiscal_value=str(value), unit=unit, fiscal_unit=fiscal_unit, cfop=get(det,"n:prod/n:CFOP")))
+        if missing_index:
+            rows[-1].update(item_index_inferred=True, xml_position=position)
+    if inferred:
+        warnings.append(f"{inferred} item(ns) sem nItem: numeração interna atribuída automaticamente, sem alterar o XML.")
     if not rows:
         raise ValidationError("NF-e sem produtos.")
     return dict(access_key=key, document=str(int(doc)), series=str(int(series)), issuer_cnpj=issuer,
@@ -78,7 +110,7 @@ def parse_xml(raw):
         recipient_tax_id=get(n,"n:dest/n:CNPJ") or get(n,"n:dest/n:CPF"),
         issued_at=get(n,"n:ide/n:dhEmi"), protocol=get(p,"n:nProt"),
         total=str(decimal_value(get(n,"n:total/n:ICMSTot/n:vNF"),"Total NF")),
-        items=rows, sha256=hashlib.sha256(raw).hexdigest())
+        items=rows, warnings=warnings, sha256=hashlib.sha256(raw).hexdigest())
 
 
 def document_filter(document):
@@ -113,12 +145,14 @@ def import_xml(raw, warehouse_id, origin_branch, reason, actor_uid):
     event = ProtheusIntegrationEvent.objects.create(event_type="nf_received", status="completed",
         completed_at=timezone.now(), document=data["document"], origin_branch=origin,
         content_type="application/xml", body_sha256=data["sha256"], raw_body=raw.decode("utf-8-sig"),
-        payload=payload, result={"source":XML_SOURCE,"authorization_verified_online":False,"actor":actor_uid})
+        payload=payload, result={"source":XML_SOURCE,"authorization_verified_online":False,"actor":actor_uid,
+            "warnings":data["warnings"]})
     receipt = FarmStockReceipt.objects.create(event=event, warehouse=warehouse, document=data["document"],
         series=data["series"], origin_branch=origin, destination_branch=warehouse.filial,
         destination_storage=warehouse.armazem, status="pending",
         destination_audit=[{"action":"xml_import","actor":actor_uid,"at":timezone.now().isoformat(),
-            "warehouse_id":warehouse.pk,"reason":reason,"access_key":data["access_key"]}])
+            "warehouse_id":warehouse.pk,"reason":reason,"access_key":data["access_key"],
+            "warnings":data["warnings"]}])
     for row in data["items"]:
         FarmStockReceiptItem.objects.create(receipt=receipt, item_index=row["item_index"],
             protheus_code=row["protheus_code"], description=row["description"],

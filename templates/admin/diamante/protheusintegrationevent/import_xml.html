@@ -22,6 +22,7 @@
 <div class="alert alert-info"><i class="fas fa-info-circle"></i> A importação disponibiliza a nota para conferência física, sem alterar o estoque. Não é realizada consulta online à SEFAZ.</div>
 {% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
 {% if preview and form %}
+{% if preview.warnings %}<div class="alert alert-warning"><strong>Avisos de compatibilidade do XML</strong><ul class="mb-0 mt-2">{% for warning in preview.warnings %}<li>{{ warning }}</li>{% endfor %}</ul><small>O documento original será preservado; não é realizada validação de autenticidade junto à SEFAZ.</small></div>{% endif %}
 <div class="card"><div class="card-header d-flex align-items-center"><h3 class="card-title mb-0">NF-e {{ preview.document }} · Série {{ preview.series }}</h3><span class="ml-auto badge badge-info">Pré-visualização</span></div>
 <div class="card-body"><div class="meta">
 <div><small>Emitente</small>{{ preview.issuer }}<br>{{ preview.issuer_cnpj }}</div>
