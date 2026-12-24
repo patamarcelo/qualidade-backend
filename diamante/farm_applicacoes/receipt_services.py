@@ -4,6 +4,7 @@ from uuid import uuid4
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from django.db import transaction, IntegrityError, connection
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from diamante.models import ProtheusIntegrationEvent, FarmStockReceipt, FarmStockReceiptItem, FarmWarehouse, Defensivo, FarmStockMovement, FarmStockBalance, FarmWarehouseProject
@@ -146,6 +147,17 @@ def import_event(event, actor_uid):
             if FarmStockReceipt.objects.filter(document__regex=r"^0*" + str(int(document)) + r"$",
                     event__payload__source="manual_nfe_xml").exists():
                 raise ValidationError("NF já importada por XML. Conciliação administrativa necessária.")
+        # Cancellation is a tombstone for this fiscal identity. Existing sibling
+        # destinations remain intact, but a replay cannot create a new receipt
+        # under another destination or different zero-padding of the NF number.
+        cancelled = FarmStockReceipt.objects.filter(source_type="fiscal", status="cancelled",
+            series=key[1], origin_branch=key[2])
+        if document.isascii() and document.isdigit():
+            cancelled = cancelled.filter(document__regex=r"^0*" + str(int(document)) + r"$")
+        else:
+            cancelled = cancelled.filter(document=document)
+        if cancelled.exists() and not FarmStockReceipt.objects.filter(**fields).exists():
+            raise ValidationError("NF cancelada administrativamente. Não é permitido criar novo recebimento.")
         warehouse = FarmWarehouse.objects.filter(filial=key[3], armazem=key[4], active=True).first()
         receipt, created = FarmStockReceipt.objects.get_or_create(**fields, defaults={
             "event": event, "warehouse": warehouse,
@@ -164,6 +176,46 @@ def import_event(event, actor_uid):
             item.save()
         result.append(receipt)
     return result
+
+
+def fiscal_cancellation_block_reason(receipt):
+    """Only never-conferred fiscal receipts may be cancelled without a reversal."""
+    if receipt.source_type != "fiscal" or not receipt.event_id:
+        return "Somente recebimentos de notas fiscais podem ser cancelados nesta operação."
+    if receipt.status == "cancelled":
+        return "Recebimento já cancelado."
+    if receipt.status not in ("pending", "unassigned"):
+        return "Recebimento já conferido ou indisponível para cancelamento."
+    if receipt.items.filter(Q(confirmed_at__isnull=False) | Q(movement_id__isnull=False)
+                            | Q(received_quantity__isnull=False)).exists():
+        return "Existe conferência ou movimentação vinculada. Não é permitido cancelar."
+    if any(entry.get("action") in ("receipt_confirmation", "receipt_unit_1_to_1", "reopen", "reopen_item")
+           for entry in (receipt.destination_audit or [])):
+        return "Existe histórico de conferência ou estorno. Solicite revisão administrativa."
+    return None
+
+
+@transaction.atomic
+def cancel_fiscal_receipt(event_id, receipt_id, actor_uid, reason):
+    """Keep the event and lines immutable; remove the receipt from the pending queue."""
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+        raise ValidationError("Informe o motivo do cancelamento (até 1000 caracteres).")
+    lock_fiscal_imports()
+    receipt = FarmStockReceipt.objects.select_for_update().filter(
+        pk=receipt_id, event_id=event_id, event__event_type="nf_received", source_type="fiscal").first()
+    if receipt is None:
+        raise ValidationError("Recebimento fiscal não encontrado neste evento.")
+    blocked = fiscal_cancellation_block_reason(receipt)
+    if blocked:
+        raise ValidationError(blocked)
+    receipt.destination_audit = [*(receipt.destination_audit or []), {
+        "action": "cancel_fiscal_receipt", "actor": actor_uid, "at": timezone.now().isoformat(),
+        "event_id": event_id, "receipt_id": receipt.pk, "warehouse_id": receipt.warehouse_id,
+        "previous_status": receipt.status, "reason": reason.strip(),
+    }]
+    receipt.status = "cancelled"
+    receipt.save(update_fields=["status", "destination_audit"])
+    return receipt
 
 
 @transaction.atomic

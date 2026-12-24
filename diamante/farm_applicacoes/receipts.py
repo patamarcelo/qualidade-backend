@@ -56,6 +56,12 @@ def serialize(receipt, admin=False):
         "stock_enabled": bool(receipt.warehouse.stock_enabled_at) if receipt.warehouse_id else False,
         "status": receipt.status, "source_type": receipt.source_type, "request_note": receipt.request_note,
         "date": (receipt.event.received_at if receipt.event_id else receipt.created_at).isoformat(), "items": rows}
+    if receipt.status == "cancelled":
+        cancellation = next((entry for entry in reversed(receipt.destination_audit or [])
+                             if entry.get("action") == "cancel_fiscal_receipt"), None)
+        if cancellation:
+            result["cancellation_reason"] = cancellation.get("reason")
+            result["cancelled_at"] = cancellation.get("at")
     if admin:
         result["destination_audit"] = receipt.destination_audit
     return result

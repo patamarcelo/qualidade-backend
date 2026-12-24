@@ -7511,6 +7511,7 @@ from diamante.models import ProtheusIntegrationEvent, FarmStockReceipt, FarmStoc
 
 FISCAL_RECONCILIATION_LABELS = {
     'reconciled': ('Conciliado', '#237344'),
+    'cancelled': ('Cancelada', '#b32626'),
     'not_imported': ('Não importado', '#64748b'),
     'unassigned': ('Sem destino', '#a15c00'),
     'pending': ('Aguardando conferência', '#a15c00'),
@@ -7528,14 +7529,14 @@ class ProtheusReconciliationFilter(admin.SimpleListFilter):
         return (('yes', 'Conciliado'), ('no', 'Não conciliado'),
                 ('not_imported', 'Não importado'), ('unassigned', 'Sem destino'),
                 ('pending', 'Aguardando conferência'), ('partial', 'Parcial'),
-                ('review', 'Divergência / revisão'), ('not_applicable', 'Não se aplica'))
+                ('review', 'Divergência / revisão'), ('cancelled', 'Cancelada'), ('not_applicable', 'Não se aplica'))
 
     def queryset(self, request, queryset):
         value = self.value()
         if value == 'yes':
             return queryset.filter(stock_reconciliation_state='reconciled')
         if value == 'no':
-            return queryset.filter(event_type='nf_received').exclude(stock_reconciliation_state='reconciled')
+            return queryset.filter(event_type='nf_received').exclude(stock_reconciliation_state__in=('reconciled', 'cancelled'))
         if value in FISCAL_RECONCILIATION_LABELS:
             return queryset.filter(stock_reconciliation_state=value)
         return queryset
@@ -7559,7 +7560,18 @@ class ProtheusDestinationFilter(admin.SimpleListFilter):
 @admin.register(ProtheusIntegrationEvent)
 class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
     change_list_template = 'admin/diamante/protheusintegrationevent/change_list.html'
-    actions = ('export_fiscal_excel',)
+    actions = ('export_fiscal_excel', 'cancel_receipt_action')
+
+    def has_cancel_receipt_permission(self, request):
+        return request.user.is_superuser
+
+    @admin.action(description='Cancelar recebimento fiscal sem conferência', permissions=['cancel_receipt'])
+    def cancel_receipt_action(self, request, queryset):
+        event_ids = list(queryset.values_list('pk', flat=True)[:2])
+        if len(event_ids) != 1:
+            self.message_user(request, 'Selecione exatamente um evento fiscal para cancelar.', level=messages.ERROR)
+            return None
+        return redirect(reverse('admin:diamante_protheusintegrationevent_cancel_receipt', args=[event_ids[0]]))
 
     @admin.action(description='Exportar selecionados para Excel (.xlsx)', permissions=['view'])
     def export_fiscal_excel(self, request, queryset):
@@ -7571,7 +7583,11 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
 
     def get_urls(self):
         from .farm_applicacoes.nfe_admin import xml_import_view
-        return [path('import-xml/', self.admin_site.admin_view(lambda request: xml_import_view(self, request)),
+        from .farm_applicacoes.receipt_cancel_admin import cancel_receipt_view
+        return [path('<int:event_id>/cancel-receipt/', self.admin_site.admin_view(
+            lambda request, event_id: cancel_receipt_view(self, request, event_id)),
+            name='diamante_protheusintegrationevent_cancel_receipt'),
+            path('import-xml/', self.admin_site.admin_view(lambda request: xml_import_view(self, request)),
             name='diamante_protheusintegrationevent_import_xml')] + super().get_urls()
 
     ordering = ("-received_at", "-pk")
@@ -7594,7 +7610,8 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
     def get_queryset(self, request):
         qs = super().get_queryset(request)
         receipts = FarmStockReceipt.objects.filter(event_id=OuterRef("pk"))
-        items = FarmStockReceiptItem.objects.filter(receipt__event_id=OuterRef("pk"))
+        active_receipts = receipts.exclude(status="cancelled")
+        items = FarmStockReceiptItem.objects.filter(receipt__event_id=OuterRef("pk")).exclude(receipt__status="cancelled")
         # A completed fiscal callback or a suggested product alone never proves physical receipt.
         # Check every line of every destination, including the actual ledger entry.
         invalid_received = items.filter(receipt__status="received").filter(
@@ -7609,17 +7626,19 @@ class ProtheusIntegrationEventAdmin(FarmStockReadOnlyAdmin):
             ~Q(movement__unit=F("unit")) | ~Q(movement__kind="entry")
         )
         qs = qs.annotate(stock_has_receipts=Exists(receipts),
+            stock_has_active=Exists(active_receipts),
             stock_has_review=Exists(receipts.filter(status="review")),
-            stock_has_unassigned=Exists(receipts.filter(Q(warehouse_id__isnull=True) | Q(status="unassigned"))),
+            stock_has_unassigned=Exists(active_receipts.filter(Q(warehouse_id__isnull=True) | Q(status="unassigned"))),
             stock_has_partial=Exists(receipts.filter(status="partial")),
             stock_has_pending=Exists(receipts.filter(status="pending")),
-            stock_has_open=Exists(receipts.exclude(status="received")),
-            stock_has_empty=Exists(receipts.filter(items__isnull=True)),
+            stock_has_open=Exists(active_receipts.exclude(status="received")),
+            stock_has_empty=Exists(active_receipts.filter(items__isnull=True)),
             stock_has_invalid=Exists(invalid_received),
             stock_has_confirmed=Exists(items.filter(confirmed_at__isnull=False)))
         return qs.annotate(stock_reconciliation_state=Case(
             When(~Q(event_type="nf_received"), then=Value("not_applicable")),
             When(stock_has_receipts=False, then=Value("not_imported")),
+            When(stock_has_active=False, then=Value("cancelled")),
             When(Q(stock_has_review=True) | Q(stock_has_empty=True) | Q(stock_has_invalid=True), then=Value("review")),
             When(stock_has_unassigned=True, then=Value("unassigned")),
             When(Q(stock_has_partial=True) | Q(stock_has_open=True, stock_has_confirmed=True), then=Value("partial")),
