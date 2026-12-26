@@ -2383,3 +2383,15 @@ class FarmStockReceiptItem(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["receipt", "item_index"], name="farm_receipt_item_index"),
             models.CheckConstraint(check=(models.Q(fiscal_quantity__isnull=False, requested_quantity__isnull=True) | models.Q(fiscal_quantity__isnull=True, requested_quantity__gt=0, requested_quantity__isnull=False)), name="farm_receipt_item_source_qty")]
+
+
+class FarmSetupEvent(models.Model):
+    """Immutable audit of administrative property setup operations."""
+    actor_uid = models.CharField(max_length=128)
+    actor_email = models.EmailField(blank=True, default="")
+    operation = models.CharField(max_length=32)
+    summary = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
