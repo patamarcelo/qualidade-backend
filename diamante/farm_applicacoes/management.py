@@ -14,15 +14,20 @@ from .firebase import get_farm_firebase_app
 logger = logging.getLogger(__name__)
 
 
-def progression_author_names(applications):
+def application_author_names(applications):
     """Resolve legacy author UIDs only within the already authorized response."""
     pending = {}
+    def collect(record, uid):
+        if (not record.get("created_by_name") and isinstance(uid, str)
+                and 0 < len(uid) <= 128):
+            pending.setdefault(uid, []).append(record)
+
     for application in applications:
         for progress in application.get("progresses") or []:
-            uid = progress.get("created_by")
-            if (progress.get("source") == "farmapplicacoes" and not progress.get("created_by_name")
-                    and isinstance(uid, str) and 0 < len(uid) <= 128):
-                pending.setdefault(uid, []).append(progress)
+            if progress.get("source") == "farmapplicacoes":
+                collect(progress, progress.get("created_by"))
+        for movement in application.get("input_movimentations") or []:
+            collect(movement, movement.get("farm_uid"))
     uids = list(pending)
     if not uids:
         return
@@ -31,19 +36,19 @@ def progression_author_names(applications):
             users = auth.get_users([auth.UidIdentifier(uid) for uid in uids[start:start + 100]],
                                    app=get_farm_firebase_app()).users
         except Exception:
-            logger.warning("Não foi possível consultar autores de progressões.", exc_info=True)
+            logger.warning("Não foi possível consultar autores de progressões e movimentações.", exc_info=True)
             continue
         for user in users:
             name = user.display_name or next((p.display_name for p in user.provider_data if p.display_name), None)
             if isinstance(name, str) and name.strip():
-                for progress in pending.get(user.uid, []):
-                    progress["created_by_name"] = name.strip()
+                for record in pending.get(user.uid, []):
+                    record["created_by_name"] = name.strip()
 
 
 def application_action_response(result):
     application = result.get("application")
     if isinstance(application, dict):
-        progression_author_names([application])
+        application_author_names([application])
     return Response(result)
 
 
@@ -146,7 +151,7 @@ def applications(request, project_id):
                   "plantations.plantation.plot.geo_points": 0}).sort("date", -1).limit(200))
     finally:
         collection.database.client.close()
-    progression_author_names(rows)
+    application_author_names(rows)
     return Response({"applications": rows, "limit": 200})
 
 
