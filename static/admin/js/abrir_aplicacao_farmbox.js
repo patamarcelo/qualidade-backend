@@ -21,7 +21,7 @@ document.addEventListener('DOMContentLoaded', function () {
     ];
 
     function iniciarSelectAvancado(elemento) {
-        if (elemento.tomselect) return;
+        if (elemento.tomselect || typeof TomSelect === 'undefined') return;
         new TomSelect(elemento, {
             create: false,
             sortField: {
@@ -447,12 +447,83 @@ document.addEventListener('DOMContentLoaded', function () {
     const programaMeta = document.getElementById('programa-meta');
 
     function montarSelectPrograma() {
-        [...selPrograma.options].slice(1).forEach(() => selPrograma.remove(1));
-        PROGRAMAS.forEach(p => {
+        const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+        const comparar = (a, b) => {
+            const valorA = String(a ?? '').trim();
+            const valorB = String(b ?? '').trim();
+            if (!valorA || !valorB) return Number(!valorA) - Number(!valorB);
+            return collator.compare(valorA, valorB);
+        };
+
+        const programasOrdenados = [...PROGRAMAS].sort((a, b) =>
+            comparar(a.safra, b.safra) ||
+            comparar(a.ciclo, b.ciclo) ||
+            comparar(a.cultura, b.cultura) ||
+            comparar(a.nome, b.nome) ||
+            comparar(a.id, b.id)
+        );
+
+        const grupos = new Map();
+        programasOrdenados.forEach(p => {
+            const safra = p.safra ? `Safra ${p.safra}` : 'Safra não informada';
+            const ciclo = p.ciclo != null ? `Ciclo ${p.ciclo}` : 'Ciclo não informado';
+            const chave = `${safra} · ${ciclo}`;
+
+            if (!grupos.has(chave)) {
+                const grupo = document.createElement('optgroup');
+                grupo.label = chave;
+                selPrograma.appendChild(grupo);
+                grupos.set(chave, grupo);
+            }
+
             const opt = document.createElement('option');
             opt.value = String(p.id);
             opt.textContent = p.nome || `Programa ${p.id}`;
-            selPrograma.appendChild(opt);
+            opt.dataset.cultura = p.cultura || 'Cultura não informada';
+            opt.dataset.safra = p.safra || '';
+            opt.dataset.ciclo = p.ciclo ?? '';
+            grupos.get(chave).appendChild(opt);
+        });
+
+        if (typeof TomSelect === 'undefined') return;
+
+        const iconeCultura = cultura => {
+            const nome = normalizeText(cultura);
+            if (nome.startsWith('arroz')) return 'rice.png';
+            if (nome.startsWith('feijao')) return 'beans2.png';
+            if (nome.startsWith('soja')) return 'soy.png';
+            if (nome.startsWith('milho')) return 'corn.png';
+            if (nome.startsWith('algodao')) return 'cotton.png';
+            return 'question.png';
+        };
+
+        const porId = new Map(PROGRAMAS.map(p => [String(p.id), p]));
+        const renderizarPrograma = (data, escape, mostrarCultura) => {
+            const p = porId.get(String(data.value));
+            const cultura = p?.cultura || 'Cultura não informada';
+            const url = selPrograma.dataset.iconBase + iconeCultura(cultura);
+            const subtitulo = mostrarCultura
+                ? `<span class="programa-option-cultura">${escape(cultura)}</span>`
+                : '';
+            return `<div class="programa-option">
+                <img class="programa-option-icon" src="${escape(url)}" alt="">
+                <span class="programa-option-info">
+                    <span class="programa-option-nome">${escape(data.text)}</span>
+                    ${subtitulo}
+                </span>
+            </div>`;
+        };
+
+        new TomSelect(selPrograma, {
+            create: false,
+            maxOptions: null,
+            lockOptgroupOrder: true,
+            sortField: [{ field: '$order', direction: 'asc' }],
+            searchField: ['text', 'cultura', 'safra', 'ciclo'],
+            render: {
+                option: (data, escape) => renderizarPrograma(data, escape, true),
+                item: (data, escape) => renderizarPrograma(data, escape, false),
+            },
         });
     }
 
@@ -635,7 +706,11 @@ document.addEventListener('DOMContentLoaded', function () {
         const selEstagio = document.getElementById('select-estagio');
         const programaMeta = document.getElementById('programa-meta');
 
-        if (selPrograma) selPrograma.value = '';
+        if (selPrograma?.tomselect) {
+            selPrograma.tomselect.clear(true);
+        } else if (selPrograma) {
+            selPrograma.value = '';
+        }
         if (selEstagio) {
             selEstagio.innerHTML = '<option value="">-- Selecione um estágio --</option>';
             selEstagio.disabled = true;

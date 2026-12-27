@@ -428,6 +428,60 @@
         font-weight: 650;
     }
 
+    .programa-select-field .ts-dropdown-content {
+        max-height: 340px;
+    }
+
+    .programa-select-field .ts-dropdown .optgroup-header {
+        padding: 8px 12px;
+        background: var(--farmbox-bg-soft);
+        color: var(--farmbox-muted);
+        border-top: 1px solid var(--farmbox-border);
+        font-size: 0.82rem;
+        font-weight: 800;
+    }
+
+    .programa-option {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+        color: var(--farmbox-text);
+    }
+
+    .programa-option-icon {
+        width: 26px;
+        height: 26px;
+        object-fit: contain;
+        flex-shrink: 0;
+    }
+
+    .programa-option-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .programa-option-nome {
+        font-weight: 650;
+        overflow-wrap: anywhere;
+    }
+
+    .programa-option-cultura {
+        color: var(--farmbox-muted);
+        font-size: 0.81rem;
+    }
+
+    .programa-select-field .ts-control .programa-option {
+        max-width: 100%;
+    }
+
+    .programa-select-field .ts-control .programa-option-icon {
+        width: 22px;
+        height: 22px;
+    }
+
     #btn-reset-programa {
         min-height: 42px;
         white-space: nowrap;
@@ -1179,14 +1233,14 @@
             </div>
 
             <div class="programa-grid mb-3">
-                <div>
+                <div class="programa-select-field">
                     <small class="text-muted d-block" id="programa-meta"></small>
 
                     <label class="form-label" for="select-programa">
                         Programa
                     </label>
 
-                    <select id="select-programa" class="form-select">
+                    <select id="select-programa" class="form-select" data-icon-base="{% static 'images/icons/' %}">
                         <option value="">-- Selecione um programa --</option>
                     </select>
                 </div>
@@ -1320,5 +1374,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'admin/js/abrir_aplicacao_farmbox.js' %}?v=20261207-provider"></script>
+<script src="{% static 'admin/js/abrir_aplicacao_farmbox.js' %}?v=20261227-programas"></script>
 {% endblock %}
