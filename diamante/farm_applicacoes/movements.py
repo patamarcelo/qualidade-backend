@@ -64,6 +64,8 @@ def register(doc, data, now, uid, entry):
     movements = doc.setdefault("input_movimentations", [])
     seq = doc.get("farm_movement_sequence", 0)
     created = []
+    actor_name = (data.get("_farm_actor") or {}).get("name")
+    author_name = actor_name.strip() if isinstance(actor_name, str) else ""
     for row in rows:
         if not isinstance(row, dict):
             fail("Produto inválido.")
@@ -95,6 +97,8 @@ def register(doc, data, now, uid, entry):
             "kind": kind, "unit": unit, "datetime": now,
             "batch_info": {"batch_id": None, "validity": None, "batch_number": None},
             "farm_uid": uid, "farm_operation_id": entry["operation_id"]})
+        if author_name:
+            created[-1]["created_by_name"] = author_name
     movements.extend(created)
     doc["farm_movement_sequence"] = seq
     entry["movement_ids"] = [m["id"] for m in created]
