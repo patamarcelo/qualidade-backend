@@ -1,7 +1,9 @@
 # kmltools/authentication.py
+import logging
+
 from django.contrib.auth import get_user_model
 from rest_framework.authentication import BaseAuthentication
-from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.exceptions import APIException, AuthenticationFailed
 
 from firebase_admin import auth as fb_auth
 
@@ -11,22 +13,40 @@ from .models import BillingProfile
 from .firebase_admin_init import init_firebase_admin
 
 
-class FirebaseAuthentication(BaseAuthentication):
-    def authenticate(self, request):
-        init_firebase_admin()
+logger = logging.getLogger(__name__)
 
+
+class FirebaseUnavailable(APIException):
+    status_code = 503
+    default_detail = {"detail": "Authentication is temporarily unavailable. Please try again.", "code": "AUTH_UNAVAILABLE"}
+
+
+class FirebaseAuthentication(BaseAuthentication):
+    def authenticate_header(self, request):
+        # Authentication failures are 401, not permission/credit failures (403).
+        return "Bearer"
+
+    def authenticate(self, request):
         header = request.headers.get("Authorization") or ""
         if not header.startswith("Bearer "):
             return None
 
         id_token = header.split("Bearer ", 1)[1].strip()
         if not id_token:
-            raise AuthenticationFailed("Token ausente.")
+            raise AuthenticationFailed({"detail": "Missing authentication token.", "code": "AUTH_TOKEN_INVALID"})
 
         try:
-            decoded = fb_auth.verify_id_token(id_token)
-        except Exception:
-            raise AuthenticationFailed("Token inválido ou expirado.")
+            app = init_firebase_admin()
+            decoded = fb_auth.verify_id_token(id_token, app=app)
+        except fb_auth.ExpiredIdTokenError:
+            raise AuthenticationFailed({"detail": "Please sign in again to continue.", "code": "AUTH_TOKEN_EXPIRED"})
+        except (fb_auth.InvalidIdTokenError, fb_auth.RevokedIdTokenError, fb_auth.UserDisabledError):
+            raise AuthenticationFailed({"detail": "Please sign in again to continue.", "code": "AUTH_TOKEN_INVALID"})
+        except Exception as exc:
+            # Do not misreport configuration, certificate or network failures as
+            # invalid credentials, and never log the token or service-account JSON.
+            logger.error("KML Firebase authentication unavailable: %s", type(exc).__name__)
+            raise FirebaseUnavailable() from exc
 
         uid = decoded.get("uid")
         email = decoded.get("email")
