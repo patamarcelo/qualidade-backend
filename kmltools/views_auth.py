@@ -120,21 +120,22 @@ class VerifyEmailMagicLinkView(APIView):
 
             email = normalize_email(magic.email)
 
-            init_firebase_admin()
+            firebase_app = init_firebase_admin()
 
             try:
-                fb_user = fb_auth.get_user_by_email(email)
+                fb_user = fb_auth.get_user_by_email(email, app=firebase_app)
             except fb_auth.UserNotFoundError:
                 fb_user = fb_auth.create_user(
                     email=email,
                     email_verified=True,
                     disabled=False,
+                    app=firebase_app,
                 )
 
             firebase_uid = fb_user.uid
 
             if not getattr(fb_user, "email_verified", False):
-                fb_auth.update_user(firebase_uid, email_verified=True)
+                fb_auth.update_user(firebase_uid, email_verified=True, app=firebase_app)
 
             User = get_user_model()
 
@@ -172,7 +173,7 @@ class VerifyEmailMagicLinkView(APIView):
             magic.firebase_uid = firebase_uid
             magic.save(update_fields=["used_at", "firebase_uid"])
 
-        custom_token = fb_auth.create_custom_token(firebase_uid).decode("utf-8")
+        custom_token = fb_auth.create_custom_token(firebase_uid, app=firebase_app).decode("utf-8")
 
         return Response(
             {
