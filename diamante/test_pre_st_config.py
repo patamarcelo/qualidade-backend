@@ -45,6 +45,29 @@ class PreStConfigTests(SimpleTestCase):
                 resolve_destination(self.catalog, names)
 
 
+    def test_multiple_farms_same_destination_only_selected_farm_scope(self):
+        self.catalog.extend([
+            project("Projeto Fora", 7, "0208", "01", fazenda_id=7),
+            project("Projeto Outra Filial", 8, "0206", "01", fazenda_id=4),
+            project("Projeto Mesmo Grupo", 9, "0208", "01", fazenda_id=6),
+            project("Projeto Outro Armazem", 11, "0208", "02", fazenda_id=6),
+        ])
+        mode, route = resolve_request_route(self.catalog, ["Cacique", "Outra Fazenda"])
+        self.assertEqual(mode, "protheus")
+        self.assertEqual(route, (frozenset({4, 6}), "0208", "01"))
+        rows = consolidate_open_apps([
+            ap("Cacique", 4, 10), ap("Safira", 5, 10),
+            ap("Outra Fazenda", 6, 10), ap("Mesmo Grupo", 9, 10),
+            ap("Fora", 7, 10), ap("Outra Filial", 8, 10),
+            ap("Outro Armazem", 11, 10),
+        ], self.catalog, route)
+        self.assertEqual([(r["inputId"], r["totalQuantityOpen"]) for r in rows], [(10, 64.0)])
+        for names in (["Cacique", "Outra Filial"], ["Outra Fazenda", "Outro Armazem"],
+                      ["Cacique", "Novo Horizonte"]):
+            with self.assertRaises(ValueError):
+                resolve_request_route(self.catalog, names)
+
+
 
 class InternalPreStTests(SimpleTestCase):
     def test_internal_scope_and_mixed_modes(self):
