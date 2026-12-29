@@ -11,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 
 from ..models import Fazenda, Projeto, Talhao, FarmSetupEvent
 from ..planner.geometry import polygon, serialize, area_m2, TOLERANCE_M2
+from ..planner import base_geometry
 from ..services.plantio_geometry import sync_missing_plantio_geometry
 
 MAX_ROWS = 1000
@@ -364,16 +365,42 @@ def edit_config(kind, pk, data, actor):
     model = {"farm": Fazenda, "project": Projeto, "plot": Talhao}.get(kind)
     if not model:
         fail("Tipo de cadastro inválido.")
+    # Geometry edits must acquire the project lock before plot locks, just
+    # like the Planner, so simultaneous edits cannot introduce overlaps.
+    if kind == "plot":
+        project_id = Talhao.objects.filter(pk=pk, ativo=True).values_list("fazenda_id", flat=True).first()
+        if project_id is None or not Projeto.objects.select_for_update().filter(pk=project_id, ativo=True, fazenda__ativo=True).first():
+            fail("Cadastro ativo não encontrado.")
     obj = model.objects.select_for_update().filter(pk=pk, ativo=True).first()
     if not obj:
         fail("Cadastro ativo não encontrado.")
     if not isinstance(data, dict) or data.get("version") != stamp(obj):
         fail("Cadastro alterado. Atualize a página antes de editar.")
     updates = data.get("values")
-    if not isinstance(updates, dict) or not updates or set(updates) - set(CONFIG_FIELDS[kind]):
+    if not isinstance(updates, dict) or not updates or set(updates) - (set(CONFIG_FIELDS[kind]) | ({"map_geo_points"} if kind == "plot" else set())):
         fail("Campos de edição inválidos.")
     before = read_config(obj, kind)
+    geometry_audit = None
+    save_fields = list(updates)
     for field, value in updates.items():
+        if field == "map_geo_points":
+            if obj.talhao_origem_id:
+                fail("O desenho de um talhão derivado deve ser gerenciado pelo Planner.")
+            if obj.draw_default:
+                neighbors = list(base_geometry.base_rows(obj.fazenda_id).exclude(pk=obj.pk).select_for_update())
+                result = base_geometry.evaluate(obj, {"modificado": stamp(obj), "map_geo_points": value}, neighbors)
+                if result["conflitos"]:
+                    names = ", ".join(c["talhoes"][1]["nome"] for c in result["conflitos"])
+                    fail("Área sobreposta aos talhões base: " + names + ". Corrija antes de salvar.")
+                geo = result["geometria"]
+            else:
+                geo = serialize(polygon(value))
+            geometry_audit = {"previous_vertices": len(obj.map_geo_points or []),
+                              "new_vertices": len(geo["map_geo_points"]), "area_ha": geo["area_ha"]}
+            obj.map_geo_points = geo["map_geo_points"]
+            obj.map_centro_id = geo["map_centro_id"]
+            save_fields.append("map_centro_id")
+            continue
         if field.endswith("_enabled") and type(value) is not bool:
             fail(f"{field}: informe verdadeiro ou falso.")
         if field in ("responsavel_farmbox_id", "encarregado_farmbox_id"):
@@ -398,7 +425,8 @@ def edit_config(kind, pk, data, actor):
         obj.full_clean()
     except ModelValidationError as exc:
         fail("; ".join(exc.messages))
-    obj.save(update_fields=[*updates, "modificado"])
+    obj.save(update_fields=[*save_fields, "modificado"])
     after = read_config(obj, kind)
-    audit(actor, "edit", {"kind": kind, "id": pk, "before": before, "after": after})
+    audit(actor, "edit", {"kind": kind, "id": pk, "before": before, "after": after,
+                          **({"geometry": geometry_audit} if geometry_audit else {})})
     return after

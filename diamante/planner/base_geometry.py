@@ -61,7 +61,11 @@ def evaluate(row, data, neighbors):
     if data.get("modificado") != row.modificado.isoformat():
         raise ValidationError("O talhão foi alterado. Recarregue os dados.")
     shape = polygon(data.get("map_geo_points"))
-    original = polygon(row.map_geo_points)
+    # A missing or malformed legacy contour can be repaired with a valid KML.
+    try:
+        original_area = area_m2(polygon(row.map_geo_points))
+    except ValidationError:
+        original_area = None
     valid, invalid = valid_shapes(neighbors)
     if data.get("recortar"):
         overlapping = [other for _, other in valid
@@ -73,7 +77,7 @@ def evaluate(row, data, neighbors):
     geo = serialize(shape)  # Reject holes and disconnected pieces; never discard them.
     conflicts = [conflict for other_row, other in valid
                  if (conflict := intersection_conflict(row, shape, other_row, other))]
-    return {"geometria": geo, "area_anterior_m2": round(area_m2(original), 3),
+    return {"geometria": geo, "area_anterior_m2": round(original_area, 3) if original_area is not None else None,
             "area_nova_m2": round(area_m2(shape), 3), "conflitos": conflicts, "invalidos": invalid}
 
 

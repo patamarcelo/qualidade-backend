@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.authentication import TokenAuthentication
 from ..models import Projeto, Talhao, Safra, Ciclo, Cultura, Variedade, Plantio
 from . import services, base_geometry
+from ..services.kml_upload import parse_kml_uploads
 
 
 def require(request, *permissions):
@@ -112,3 +113,18 @@ def base_geometry_detail(request, pk):
     if request.method == "POST":
         return Response(write(base_geometry.preview, pk, request.data))
     return Response({"talhao": write(base_geometry.save, pk, request.data)})
+
+
+@api_view(["POST"])
+@authentication_classes([TokenAuthentication])
+@permission_classes([IsAuthenticated])
+def import_kml(request):
+    # Same edit permissions as the corresponding existing geometry endpoint.
+    kind = request.data.get("kind")
+    if kind not in ("base", "plantio"):
+        raise ValidationError("Tipo de geometria inválido.")
+    require(request, "diamante.change_talhao" if kind == "base" else "diamante.change_plantio")
+    files = request.FILES.getlist("files")
+    if len(files) != 1:
+        raise ValidationError("Selecione exatamente um arquivo KML.")
+    return Response(parse_kml_uploads(files))

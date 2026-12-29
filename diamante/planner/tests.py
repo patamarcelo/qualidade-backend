@@ -93,6 +93,17 @@ class BaseGeometryTests(SimpleTestCase):
         self.assertLess(result["area_nova_m2"], result["area_anterior_m2"])
         self.assertEqual(self.a.map_geo_points, self.points(0, .01))
 
+    def test_preview_accepts_valid_replacement_for_missing_or_invalid_original(self):
+        from .base_geometry import evaluate
+        for old in (None, [], [{"lat": 0, "lng": 0}]):
+            self.a.map_geo_points = old
+            result = evaluate(self.a, {"modificado": self.a.modificado.isoformat(),
+                "map_geo_points": self.points(0, .008)}, [self.b])
+            self.assertIsNone(result["area_anterior_m2"])
+            self.assertGreater(result["area_nova_m2"], 0)
+            self.assertEqual(result["conflitos"], [])
+            self.assertEqual(self.a.map_geo_points, old)
+
     def test_stale_geometry_rejected(self):
         from .base_geometry import evaluate
         with self.assertRaises(ValidationError):
@@ -208,3 +219,26 @@ class PlannerWithoutGeometryTests(SimpleTestCase):
         self.assertEqual(len(result), 6)
         self.assertEqual(sum(call.args[6] for call in create.call_args_list), Decimal("555"))
         self.assertTrue(all(call.args[5] is None for call in create.call_args_list))
+
+
+class PlannerKmlTests(SimpleTestCase):
+    def test_upload_requires_permission_and_returns_named_candidates(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from .views import import_kml
+        factory = APIRequestFactory()
+        def request(user):
+            def mark(name, x):
+                return f"<Placemark><name>{name}</name><Polygon><outerBoundaryIs><LinearRing><coordinates>{x},0 {x+.01},0 {x+.01},.01 {x},.01 {x},0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>"
+            file = SimpleUploadedFile("map.kml", ("<kml>"+mark("A01",0)+mark("C01",.02)+"</kml>").encode())
+            req = factory.post("/", {"files":[file], "kind":"base"}, format="multipart")
+            force_authenticate(req, user=user)
+            return req
+        user = MagicMock()
+        user.has_perms.return_value = False
+        self.assertEqual(import_kml(request(user)).status_code, 403)
+        user.has_perms.return_value = True
+        response = import_kml(request(user))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([p["name"] for p in response.data["polygons"]], ["A01", "C01"])
+        self.assertTrue(all(p["area"] > 0 for p in response.data["polygons"]))

@@ -3,6 +3,7 @@ from . import views
 
 app_name = "planner"
 urlpatterns = [
+    path("import-kml/", views.import_kml, name="import-kml"),
     path("options/", views.options, name="options"),
     path("mapa-base/", views.map_base, name="mapa-base"),
     path("mapa-base/sobreposicoes/", views.base_overlaps, name="base-sobreposicoes"),
