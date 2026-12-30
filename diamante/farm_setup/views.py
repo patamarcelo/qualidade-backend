@@ -114,7 +114,7 @@ def confirm(request):
     if not isinstance(data, dict) or not isinstance(data.get("token"), str) or not isinstance(data.get("data"), dict):
         services.fail("Prévia e dados de confirmação obrigatórios.")
     try:
-        return Response(services.confirm(data["data"], data["token"], actor), status=201)
+        return Response(services.confirm(data["data"], data["token"], actor, data.get("project_settings")), status=201)
     except IntegrityError:
         services.fail("Conflito de cadastro. Nenhuma alteração gravada. Valide novamente.")
 

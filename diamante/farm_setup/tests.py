@@ -46,6 +46,35 @@ class SetupTests(TestCase):
             services.confirm(data, result["token"], ACTOR)
         self.assertEqual(Talhao.objects.count(), 2)
 
+    def test_new_project_integrations_are_saved_and_return_ids(self):
+        data = {"rows": [row(plot="", area="")]}
+        preview = services.preview(data, ACTOR.uid)
+        key = next(iter(preview["projects"]))
+        self.assertTrue(preview["supports_creation_options"])
+        saved = services.confirm(data, preview["token"], ACTOR, {
+            key: {"farmbox_enabled": True, "farm_applicacoes_enabled": True},
+        })
+        project = Projeto.objects.get(nome="Novo Projeto")
+        self.assertTrue(project.farmbox_enabled)
+        self.assertTrue(project.farm_applicacoes_enabled)
+        self.assertEqual(saved["created_projects"][key]["id"], project.pk)
+        self.assertIsNone(project.id_farmbox)
+
+    def test_integration_options_cannot_change_existing_or_unrelated_project(self):
+        data = {"rows": [row(plot="", area="")]}
+        self.confirm(data)
+        preview = services.preview(data, ACTOR.uid)
+        key = next(iter(preview["projects"]))
+        with self.assertRaises(ValidationError):
+            services.confirm(data, preview["token"], ACTOR, {key: {"farmbox_enabled": True}})
+        self.assertFalse(Projeto.objects.get(nome="Novo Projeto").farmbox_enabled)
+        new_data = {"rows": [row(project="Outro Projeto", plot="", area="")]}
+        preview = services.preview(new_data, ACTOR.uid)
+        key = next(iter(preview["projects"]))
+        with self.assertRaises(ValidationError):
+            services.confirm(new_data, preview["token"], ACTOR, {key: {"farmbox_enabled": "false"}})
+        self.assertFalse(Projeto.objects.filter(nome="Outro Projeto").exists())
+
     def test_farm_and_project_only(self):
         self.confirm({"rows": [row(project="", plot="", area="")]})
         self.assertEqual(Fazenda.objects.count(), 1)

@@ -61,3 +61,41 @@ class UserProjectAccessTests(TestCase):
             result = project_access.user_project_access(self.factory.patch("/", {"projetosLiberados": [self.p2.nome]}, format="json"), self.user.uid)
         self.assertEqual(result.status_code, 400)
         self.assertFalse(UserProjectAccess.objects.filter(uid=self.user.uid).exists())
+
+    def test_admin_adds_grants_without_revoking_or_remapping_legacy(self):
+        actor = SimpleNamespace(uid="admin", custom_claims={"admin": True})
+        UserProjectAccess.objects.create(uid=self.user.uid, project_ids=[self.p1.pk],
+                                         legacy_names=["UBS"], updated_by="old")
+        with patch.object(management, "authenticated_user", return_value=actor), \
+             patch.object(project_access, "get_farm_firebase_app"), \
+             patch.object(project_access.auth, "get_user", return_value=self.user), \
+             patch.object(project_access.auth, "set_custom_user_claims") as update:
+            for _ in range(2):
+                result = project_access.user_project_access(self.factory.post("/", {"project_ids": [self.p2.pk]}, format="json"), self.user.uid)
+                self.assertEqual(result.status_code, 200)
+            row = UserProjectAccess.objects.get(uid=self.user.uid)
+            self.assertEqual(row.project_ids, sorted([self.p1.pk, self.p2.pk]))
+            self.assertEqual(row.legacy_names, ["UBS"])
+            self.assertTrue(json.loads(update.call_args.args[1])["canAccessFarmApplicacoes"])
+
+    def test_add_grants_migrates_legacy_and_rejects_invalid_or_disabled(self):
+        actor = SimpleNamespace(uid="admin", custom_claims={"admin": True})
+        with patch.object(management, "authenticated_user", return_value=actor), \
+             patch.object(project_access, "get_farm_firebase_app"), \
+             patch.object(project_access.auth, "get_user", return_value=self.user), \
+             patch.object(project_access.auth, "set_custom_user_claims"):
+            bad = project_access.user_project_access(self.factory.post("/", {"project_ids": [True]}, format="json"), self.user.uid)
+            self.assertEqual(bad.status_code, 400)
+            self.assertFalse(UserProjectAccess.objects.filter(uid=self.user.uid).exists())
+            result = project_access.user_project_access(self.factory.post("/", {"project_ids": [self.p2.pk]}, format="json"), self.user.uid)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(UserProjectAccess.objects.get(uid=self.user.uid).project_ids, sorted([self.p1.pk, self.p2.pk]))
+            self.user.disabled = True
+            result = project_access.user_project_access(self.factory.post("/", {"project_ids": [self.p2.pk]}, format="json"), self.user.uid)
+            self.assertEqual(result.status_code, 400)
+
+    def test_add_grants_requires_admin(self):
+        with patch.object(management, "authenticated_user", return_value=self.user):
+            result = project_access.user_project_access(self.factory.post("/", {"project_ids": [self.p2.pk]}, format="json"), self.user.uid)
+        self.assertEqual(result.status_code, 403)
+        self.assertFalse(UserProjectAccess.objects.filter(uid=self.user.uid).exists())

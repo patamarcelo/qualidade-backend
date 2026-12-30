@@ -285,7 +285,7 @@ def plan(data, lock=False):
 def preview(data, uid):
     result = plan(data)
     token = signing.dumps({"uid": uid, "digest": digest([data, result])}, salt=SALT)
-    return {**result, "token": token}
+    return {**result, "token": token, "supports_creation_options": True}
 
 
 def audit(actor, operation, summary):
@@ -294,7 +294,7 @@ def audit(actor, operation, summary):
 
 
 @transaction.atomic
-def confirm(data, token, actor):
+def confirm(data, token, actor, project_settings=None):
     try:
         signed = signing.loads(token, salt=SALT, max_age=1800)
     except (signing.BadSignature, TypeError, ValueError):
@@ -307,6 +307,16 @@ def confirm(data, token, actor):
     result = plan(data, lock=True)
     if signed.get("digest") != digest([data, result]):
         fail("Os dados ou cadastros mudaram desde a revisão. Valide novamente.")
+    settings = {} if project_settings is None else project_settings
+    if not isinstance(settings, dict):
+        fail("Configurações de projetos inválidas.")
+    new_keys = {key for key, row in result["projects"].items() if not row["id"]}
+    fields = {"farmbox_enabled", "farm_applicacoes_enabled"}
+    for key, values in settings.items():
+        if key not in new_keys or not isinstance(values, dict) or not values or set(values) - fields:
+            fail("Configure apenas projetos novos deste lote.")
+        if any(type(value) is not bool for value in values.values()):
+            fail("As integrações devem ser verdadeiro ou falso.")
     farms, projects = {}, {}
     for key, row in result["farms"].items():
         if row["id"]:
@@ -317,9 +327,9 @@ def confirm(data, token, actor):
         if row["id"]:
             projects[key] = Projeto.objects.get(pk=row["id"])
         else:
-            # Integration is explicitly configured later; no external ID is invented.
-            projects[key] = Projeto.objects.create(nome=row["name"], id_d=row["code"], fazenda=farms[row["farm_key"]],
-                                                  farmbox_enabled=False, farm_applicacoes_enabled=False)
+            # Only explicitly selected integrations are enabled. No external ID is invented.
+            values = {"farmbox_enabled": False, "farm_applicacoes_enabled": False, **settings.get(key, {})}
+            projects[key] = Projeto.objects.create(nome=row["name"], id_d=row["code"], fazenda=farms[row["farm_key"]], **values)
     synced = 0
     changed = []
     for row in result["rows"]:
@@ -342,7 +352,8 @@ def confirm(data, token, actor):
     stats = {**result["stats"], "plantings_synced": synced}
     event = audit(actor, "import", {"stats": stats, "plots": changed,
                   "farms": [f.nome for f in farms.values()], "projects": [p.nome for p in projects.values()]})
-    return {"stats": stats, "event_id": event.pk}
+    return {"stats": stats, "event_id": event.pk,
+            "created_projects": {key: {"id": projects[key].pk, "name": projects[key].nome} for key in new_keys}}
 
 
 CONFIG_FIELDS = {
