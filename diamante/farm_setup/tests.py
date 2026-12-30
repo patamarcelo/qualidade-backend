@@ -164,6 +164,48 @@ class SetupTests(TestCase):
             with self.subTest(rows=rows), self.assertRaises(ValidationError):
                 services.preview({"rows": rows}, ACTOR.uid)
 
+    def test_replace_plot_geometry_and_area_without_changing_plantings(self):
+        self.confirm({"rows": [row(points=points()), row(plot="F02", points=points(.03))]})
+        t = Talhao.objects.get(id_talhao="F01")
+        safra = Safra.objects.create(safra="2026/2027")
+        ciclo = Ciclo.objects.create(ciclo=1)
+        p = Plantio.objects.bulk_create([Plantio(safra=safra, ciclo=ciclo, talhao=t,
+            map_geo_points=points(), area_planejamento_plantio=Decimal("21.34"), area_colheita=Decimal("19.99"))])[0]
+        old_version = services.stamp(t)
+        old_id = t.id_unico
+        updates = {"map_geo_points": points(.011), "area_total": "30.50", "modulo": "A"}
+        services.edit_config("plot", t.pk, {"version": old_version, "values": updates}, ACTOR)
+        t.refresh_from_db()
+        p.refresh_from_db()
+        self.assertEqual(t.id_unico, old_id)
+        self.assertEqual(t.area_total, Decimal("30.50"))
+        self.assertEqual(t.modulo, "A")
+        self.assertEqual(t.map_geo_points, services.serialize(services.polygon(points(.011)))["map_geo_points"])
+        self.assertEqual(p.map_geo_points, points())
+        self.assertEqual(p.area_colheita, Decimal("19.99"))
+        self.assertEqual(p.area_planejamento_plantio, Decimal("21.34"))
+        with self.assertRaises(ValidationError):
+            services.edit_config("plot", t.pk, {"version": old_version, "values": updates}, ACTOR)
+        with self.assertRaises(ValidationError):
+            services.edit_config("plot", t.pk, {"version": services.stamp(t), "values":
+                {"map_geo_points": points(.035), "area_total": "55"}}, ACTOR)
+        t.refresh_from_db()
+        self.assertEqual(t.area_total, Decimal("30.50"))
+        self.assertEqual(FarmSetupEvent.objects.filter(operation="edit").count(), 1)
+
+    def test_config_add_contour_to_unmapped_plot_and_keep_base_status(self):
+        self.confirm({"rows": [row()]})
+        t = Talhao.objects.get()
+        for is_base in (True, False):
+            t.draw_default = is_base
+            t.save(update_fields=["draw_default", "modificado"])
+            services.edit_config("plot", t.pk, {"version": services.stamp(t), "values":
+                {"map_geo_points": points(), "area_total": "31.23"}}, ACTOR)
+            t.refresh_from_db()
+            self.assertEqual(t.draw_default, is_base)
+            self.assertEqual(t.area_total, Decimal("31.23"))
+            self.assertTrue(t.map_geo_points)
+
     def test_config_audit_and_catalog(self):
         self.confirm({"rows": [row()]})
         t = Talhao.objects.get()

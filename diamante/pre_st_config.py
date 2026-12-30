@@ -78,10 +78,14 @@ def resolve_destination(catalog, names):
     selected = [resolve_project(catalog, name) for name in names]
     if any(destination(p) is None for p in selected):
         raise ValueError("Projeto não identificado ou sem filial/armazém habilitados para Pré-ST.")
-    routes = {destination(p) for p in selected}
+    routes = {destination(p)[1:] for p in selected}
     if len(routes) != 1:
         raise ValueError("Selecione apenas projetos com a mesma filial e armazém de destino.")
-    return routes.pop()
+    filial, armazem = routes.pop()
+    # A Pré-ST has exactly one fiscal destination. Its general requirements
+    # include projects at that destination within each explicitly selected farm,
+    # preserving the old single-farm scope without including unrelated farms.
+    return frozenset(p.fazenda_id for p in selected), filial, armazem
 
 
 def resolve_request_route(catalog, names):
@@ -123,8 +127,12 @@ def consolidate_open_apps(apps, catalog, route):
             plantation = entry.get("plantation") or {}
             farm = plantation.get("farm") or {}
             project = resolve_project(catalog, plantation.get("farm_name"), farm.get("id"))
-            matches = (project is not None and not project.protheus_enabled and normalize(project.nome) in route[1]
-                       if route[0] == "internal" else destination(project) == route)
+            if route[0] == "internal":
+                matches = project is not None and not project.protheus_enabled and normalize(project.nome) in route[1]
+            else:
+                project_route = destination(project)
+                matches = (project_route is not None and project_route[0] in route[0]
+                           and project_route[1:] == route[1:])
             if matches:
                 area += max(Decimal(0), number(entry.get("sought_area")) - number(entry.get("applied_area")))
         if area <= 0:
