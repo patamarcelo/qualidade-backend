@@ -11,7 +11,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from diamante.models import Projeto, UserProjectAccess
 from .firebase import get_farm_firebase_app
-from .project_access_policy import normalize_names, legacy_projection
+from .project_access_policy import normalize_names, legacy_projection, serialize_claims
 
 # Non-Django labels still used by legacy romaneios.
 LEGACY_NAMES = frozenset(("UBS", "OUTROS", "Projeto 5 Estrelas", "Projeto João de Barro",
@@ -114,7 +114,11 @@ def user_project_access(request, uid):
         row.updated_by = actor.uid
         row.save()
         if next_claims != previous_claims:
-            auth.set_custom_user_claims(uid, next_claims, app=get_farm_firebase_app())
+            try:
+                auth.set_custom_user_claims(uid, serialize_claims(next_claims), app=get_farm_firebase_app())
+            except ValueError as error:
+                # Roll back the canonical grant if legacy synchronization is invalid.
+                raise ValidationError("Não foi possível sincronizar as permissões antigas do Firebase; nenhuma alteração foi salva.") from error
     return Response({"uid": uid, "projetosLiberados": names})
 
 

@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 from django.test import TestCase
@@ -44,5 +45,19 @@ class UserProjectAccessTests(TestCase):
             result = project_access.user_project_access(self.factory.patch("/", {"projetosLiberados": [self.p2.nome]}, format="json"), self.user.uid)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(UserProjectAccess.objects.get(uid=self.user.uid).project_ids, [self.p2.pk])
-        self.assertTrue(update.call_args.args[1]["canAccessFarmApplicacoes"])
-        self.assertEqual(update.call_args.args[1]["projetosLiberados"], [self.p2.nome])
+        payload = update.call_args.args[1]
+        self.assertIsInstance(payload, str)
+        self.assertLessEqual(len(payload.encode("utf-8")), 1000)
+        sent_claims = json.loads(payload)
+        self.assertTrue(sent_claims["canAccessFarmApplicacoes"])
+        self.assertEqual(sent_claims["projetosLiberados"], [self.p2.nome])
+
+    def test_invalid_legacy_sync_rolls_back_canonical_record(self):
+        actor = SimpleNamespace(uid="admin", custom_claims={"admin": True})
+        with patch.object(management, "authenticated_user", return_value=actor), \
+             patch.object(project_access, "get_farm_firebase_app"), \
+             patch.object(project_access.auth, "get_user", return_value=self.user), \
+             patch.object(project_access.auth, "set_custom_user_claims", side_effect=ValueError("payload rejected")):
+            result = project_access.user_project_access(self.factory.patch("/", {"projetosLiberados": [self.p2.nome]}, format="json"), self.user.uid)
+        self.assertEqual(result.status_code, 400)
+        self.assertFalse(UserProjectAccess.objects.filter(uid=self.user.uid).exists())
