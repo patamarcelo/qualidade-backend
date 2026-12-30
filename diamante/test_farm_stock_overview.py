@@ -62,7 +62,7 @@ class FarmStockOverviewTests(TestCase):
         FarmWarehouseProject.objects.create(warehouse=private, projeto=self.p2)
         FarmStockMovement.objects.create(warehouse=self.w1, projeto=None, product=self.product, unit="l", kind="entry",
             quantity=1, balance_after=1, operation_id=uuid4(), actor_uid="test", note="warehouse entry", movement_date="2026-12-03")
-        user = SimpleNamespace(custom_claims={"canAccessFarmApplicacoes":True,"canManageFarmStock":True,
+        user = SimpleNamespace(uid="test-farm-user", custom_claims={"canAccessFarmApplicacoes":True,"canManageFarmStock":True,
             "projetosLiberados":[self.p1.nome]})
         # Do not mock access(): exercise the real claim-to-project resolution.
         with patch.object(management,"authenticated_user",return_value=user):
@@ -90,3 +90,4 @@ class FarmStockOverviewTests(TestCase):
         response = self.call(projects=[self.p1.pk,self.p2.pk,self.p3.pk])
         self.assertEqual(len(response.data["farms"]),2)
         self.assertEqual(Decimal(response.data["balances"][0]["quantity"]),Decimal("1079"))
+

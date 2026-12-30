@@ -2395,3 +2395,12 @@ class FarmSetupEvent(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-pk"]
+
+
+class UserProjectAccess(models.Model):
+    """Authoritative project grants, separate from Firebase token capacity."""
+    uid = models.CharField(max_length=128, primary_key=True)
+    project_ids = models.JSONField(default=list)
+    legacy_names = models.JSONField(default=list)
+    updated_by = models.CharField(max_length=128)
+    updated_at = models.DateTimeField(auto_now=True)

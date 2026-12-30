@@ -10,6 +10,7 @@ from .services import operational_id
 from .application_counts import count_open_applications
 from qualidade_project.mongo_api import conect_mongo_db
 from .firebase import get_farm_firebase_app
+from .project_access import granted_projects
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +97,7 @@ def access(request, user=None):
     claims = user.custom_claims or {}
     if claims.get(CLAIMS[0]) is not True:
         raise PermissionDenied("Acesso ao FarmApplicacoes não liberado.")
-    names = claims.get("projetosLiberados")
-    names = [x for x in names if isinstance(x, str)] if isinstance(names, list) else []
-    projects = Projeto.objects.filter(nome__in=names, farm_applicacoes_enabled=True).select_related("fazenda")
+    projects = granted_projects(user).filter(farm_applicacoes_enabled=True).select_related("fazenda")
     return claims, projects
 
 
@@ -369,3 +368,4 @@ def products_catalog(request):
         raise PermissionDenied("Nenhum projeto autorizado.")
     # The defensivo registry is global, not project- or warehouse-specific.
     return Response({"products": product_catalog()})
+

@@ -1,5 +1,5 @@
 from django.urls import path
-from . import management, stock, receipts, stock_overview, requisitions, transfers
+from . import management, stock, receipts, stock_overview, requisitions, transfers, project_access
 
 urlpatterns = [
     path("applications/count/", management.application_counts),
@@ -31,7 +31,11 @@ urlpatterns = [
     path("projects/<int:project_id>/applications/<str:application_id>/actions/", management.application_action),
     path("projects/<int:project_id>/applications/<str:application_id>/map/", management.application_map),
     path("project-catalog/", management.project_catalog),
+    path("project-access/users/", project_access.migrated_project_access),
+    path("project-access/me/", project_access.my_project_access),
+    path("project-access/users/<str:uid>/", project_access.user_project_access),
     path("users/<str:uid>/permissions/", management.user_permissions),
     path("projects/", management.projects),
     path("projects/<int:project_id>/applications/", management.applications),
 ]
+

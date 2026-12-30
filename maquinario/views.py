@@ -533,15 +533,30 @@ class MachineViewSet(viewsets.ModelViewSet):
             "search": search,
         }
 
-        print("MAQUINARIO list_app user_data:", user_data)
-        print("MAQUINARIO list_app customClaims:", user_data.get("customClaims") if isinstance(user_data, dict) else None)
-        print("MAQUINARIO list_app payload:", request.data)
-
-        projetos_liberados = self._get_allowed_projects_from_user(user_data)
-        allowed_farm_ids = self._get_allowed_farm_ids_from_user(user_data)
-
-        print("MAQUINARIO projetos_liberados:", projetos_liberados)
-        print("MAQUINARIO allowed_farm_ids:", allowed_farm_ids)
+        # New mobile clients authenticate with Firebase independently of the
+        # legacy Django API token. Never trust client-supplied grants on this path.
+        firebase_token = request.headers.get("X-Firebase-ID-Token")
+        if firebase_token:
+            from firebase_admin import auth
+            from diamante.farm_applicacoes.firebase import get_farm_firebase_app
+            from diamante.farm_applicacoes.project_access import granted_names, granted_projects
+            from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
+            try:
+                app = get_farm_firebase_app()
+                decoded = auth.verify_id_token(firebase_token, app=app, check_revoked=True)
+                actor = auth.get_user(decoded["uid"], app=app)
+            except Exception:
+                raise AuthenticationFailed("Sessão Firebase inválida.")
+            if actor.disabled or (actor.custom_claims or {}).get("isActive") is False:
+                raise PermissionDenied("Usuário desativado.")
+            user_data = {"uid": actor.uid, "email": actor.email}
+            projetos_liberados = granted_names(actor)
+            allowed_farm_ids = list(granted_projects(actor).filter(ativo=True)
+                                    .values_list("fazenda_id", flat=True).distinct())
+        else:
+            # Preserve old app compatibility during the OTA rollout.
+            projetos_liberados = self._get_allowed_projects_from_user(user_data)
+            allowed_farm_ids = self._get_allowed_farm_ids_from_user(user_data)
 
         if not projetos_liberados:
             return self._empty_permission_response(
