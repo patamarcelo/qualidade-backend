@@ -13,6 +13,7 @@ from shapely.ops import polygonize
 from pyproj import CRS, Transformer, Geod
 from xml.dom.minidom import Document
 from shapely.geometry.polygon import orient
+from shapely.strtree import STRtree
 
 
 
@@ -156,7 +157,12 @@ def to_polygons_ll(parcelas: List[Dict]) -> Tuple[List[Polygon], List[str]]:
         if ring[0] != ring[-1]:
             ring.append(ring[0])
 
-        poly = Polygon(ring)
+        hole_rings = [
+            [(float(p["longitude"]), float(p["latitude"])) for p in inner]
+            for inner in parc.get("inner_rings", [])
+            if len(inner) >= 3
+        ]
+        poly = Polygon(ring, holes=hole_rings)
         if poly.is_empty or poly.area <= 0:
             continue
 
@@ -293,18 +299,115 @@ def mst_edges(parts: List[Polygon], tol_m: float):
     return chosen
 
 
+IMPUCA_ROAD_WIDTH_M = 0.5
+
+
+def impuca_inputs(polys_ll, names, epsg):
+    """Identify strictly enclosed polygons (not duplicates, touching or overlaps).
+
+    Explicit KML inner rings and contained polygons are exclusions. Keep them out
+    of the positive merge inputs so connecting corridors cannot reintroduce them.
+    """
+    shells = [Polygon(p.exterior) for p in polys_ll]
+    tree = STRtree(shells)
+    contained = set()
+    for shell in shells:
+        contained.update(int(i) for i in tree.query(shell, predicate="contains_properly"))
+
+    exclusions = [shells[i] for i in sorted(contained)]
+    exclusions.extend(Polygon(ring) for p in polys_ll for ring in p.interiors)
+    keep = [i for i in range(len(polys_ll)) if i not in contained]
+    to_utm = Transformer.from_crs(4326, epsg, always_xy=True).transform
+    mask = unary_union([shp_transform(to_utm, p) for p in exclusions])
+    return [polys_ll[i] for i in keep], [names[i] for i in keep], mask, len(contained)
+
+
+def open_impuca_roads(geom, mask, stats):
+    """Subtract exclusion areas; open interior rings with narrow *removed* roads.
+
+    Operates in metric UTM. Never silently discard a disconnected remnant or
+    fill a hole if a corridor cannot be opened safely.
+    """
+    if not mask.is_empty:
+        before = geom.area
+        geom = geom.difference(mask)
+        stats["impuca_area_removed_m2"] += max(0.0, before - geom.area)
+    if geom.is_empty or not geom.is_valid:
+        raise ValueError("Não foi possível preservar as impucas em uma geometria válida.")
+
+    out = []
+    for poly in polygon_parts(geom):
+        while poly.interiors:
+            holes = sorted(
+                poly.interiors, key=lambda ring: poly.exterior.distance(ring)
+            )
+            for ring in holes:
+                a, b = nearest_points(poly.exterior, ring)
+                if a.equals(b):
+                    continue
+                # Round caps cross both boundaries without needing to extend
+                # the road beyond its endpoints. Width is independent of merge bridges.
+                road = LineString([a, b]).buffer(IMPUCA_ROAD_WIDTH_M / 2.0)
+                candidate = poly.difference(road)
+                if (
+                    isinstance(candidate, Polygon)
+                    and candidate.is_valid
+                    and not candidate.is_empty
+                    and len(candidate.interiors) < len(poly.interiors)
+                ):
+                    stats["impuca_corridor_area_removed_m2"] += max(
+                        0.0, poly.area - candidate.area
+                    )
+                    stats["impuca_corridors_created"] += 1
+                    poly = candidate
+                    break
+            else:
+                raise ValueError(
+                    "Não foi possível abrir todas as impucas sem fragmentar a área."
+                )
+        out.append(poly)
+
+    result = out[0] if len(out) == 1 else MultiPolygon(out)
+    if result.is_empty or not result.is_valid:
+        raise ValueError("O recorte das impucas gerou uma geometria inválida.")
+    return result
+
+
+def impuca_metrics(detected):
+    return {
+        "generate_impuca_roads": True,
+        "impuca_road_width_m": IMPUCA_ROAD_WIDTH_M,
+        "impuca_polygons_detected": detected,
+        "impuca_area_removed_m2": 0.0,
+        "impuca_corridor_area_removed_m2": 0.0,
+        "impuca_corridors_created": 0,
+    }
+
+
+def validate_impuca_export(poly, outer_clean):
+    """Check the actual rounded exterior about to be written to KML."""
+    rounded = Polygon([(round(x, 11), round(y, 11)) for x, y in outer_clean])
+    if poly.interiors or rounded.is_empty or not rounded.is_valid:
+        raise ValueError("A geometria das impucas não pôde ser exportada com segurança.")
+
+
 def merge_no_flood(
     parcelas: List[Dict],
     tol_m: float = 20.0,
     corridor_width_m: float = 1.0,
     style_color: str = "4d00ff00",  # ~30% de opacidade, verde
     return_metrics: bool = False,
+    generate_impuca_roads: bool = False,
 ) -> str:
     polys_ll, names = to_polygons_ll(parcelas)
     if not polys_ll:
         raise ValueError("Nenhuma parcela válida recebida.")
 
     epsg = choose_utm_epsg(polys_ll)
+    impuca_stats = {}
+    if generate_impuca_roads:
+        polys_ll, names, impuca_mask, detected = impuca_inputs(polys_ll, names, epsg)
+        impuca_stats = impuca_metrics(detected)
     groups, polys_utm, to_ll = build_groups_by_proximity(polys_ll, tol_m, epsg)
 
     finals_ll, finals_names = [], []
@@ -379,6 +482,9 @@ def merge_no_flood(
         if (FINAL_utm is not None) and (not FINAL_utm.is_empty) and (not FINAL_utm.is_valid):
             FINAL_utm = FINAL_utm.buffer(0)
 
+        if generate_impuca_roads:
+            FINAL_utm = open_impuca_roads(FINAL_utm, impuca_mask, impuca_stats)
+
         FINAL_ll = shp_transform(to_ll, FINAL_utm)
 
 
@@ -391,7 +497,8 @@ def merge_no_flood(
         finals_names.append(", ".join([names[i] for i in idxs]))
 
     def _pts_equal(a, b, eps=1e-12):
-        return isclose(a[0], b[0], abs_tol=eps) and isclose(a[1], b[1], abs_tol=eps)
+        rel_tol = 0.0 if generate_impuca_roads else 1e-9
+        return isclose(a[0], b[0], abs_tol=eps, rel_tol=rel_tol) and isclose(a[1], b[1], abs_tol=eps, rel_tol=rel_tol)
 
     def _clean_ring_for_kml(iterable_coords, eps=1e-12):
         coords = [(float(x), float(y)) for (x, y) in iterable_coords]
@@ -424,7 +531,8 @@ def merge_no_flood(
         return closed
 
     def _coords_to_kml_str(coords, z_m=30.0):
-        return " ".join(f"{x:.8f},{y:.8f},{z_m:.2f}" for (x, y) in coords)
+        precision = 11 if generate_impuca_roads else 8
+        return " ".join(f"{x:.{precision}f},{y:.{precision}f},{z_m:.2f}" for (x, y) in coords)
 
 
 
@@ -484,7 +592,11 @@ def merge_no_flood(
             outer_clean = _clean_ring_for_kml(list(poly.exterior.coords))
             # outer_clean = _clean_ring_for_kml(list(poly.exterior.coords))
             if not outer_clean:
+                if generate_impuca_roads:
+                    raise ValueError("Anel externo inválido após recortar impucas.")
                 continue
+            if generate_impuca_roads:
+                validate_impuca_export(poly, outer_clean)
 
             pm = doc.createElement("Placemark")
             nm = doc.createElement("name")
@@ -542,6 +654,7 @@ def merge_no_flood(
             "output_polygons": int(counter - 1),
             # se você quiser expor também a área geodésica (lon/lat):
             "output_area_m2_geodesic": float(total_output_area_m2_geod),
+            **impuca_stats,
         }
         return kml_str, metrics
 
@@ -566,6 +679,7 @@ def merge_no_flood_not_union(
     touch_bridge_len_m: float = 0.40,     # 40 cm quando dist==0
     max_rounds: int = 4,
     export_debug_lines: bool = True,      # ✅ deixa visível as “formas originais”
+    generate_impuca_roads: bool = False,
 ) -> str:
     """
     - Cria corredores mínimos para conectar (MST).
@@ -579,6 +693,10 @@ def merge_no_flood_not_union(
         raise ValueError("Nenhuma parcela válida recebida.")
 
     epsg = choose_utm_epsg(polys_ll)
+    impuca_stats = {}
+    if generate_impuca_roads:
+        polys_ll, names, impuca_mask, detected = impuca_inputs(polys_ll, names, epsg)
+        impuca_stats = impuca_metrics(detected)
     groups, polys_utm, to_ll = build_groups_by_proximity(polys_ll, tol_m, epsg)
 
     input_area_m2 = sum(p.area for p in polys_utm)
@@ -593,7 +711,8 @@ def merge_no_flood_not_union(
         return g
 
     def _pts_equal(a, b, eps=1e-12):
-        return isclose(a[0], b[0], abs_tol=eps) and isclose(a[1], b[1], abs_tol=eps)
+        rel_tol = 0.0 if generate_impuca_roads else 1e-9
+        return isclose(a[0], b[0], abs_tol=eps, rel_tol=rel_tol) and isclose(a[1], b[1], abs_tol=eps, rel_tol=rel_tol)
 
     def _clean_ring_for_kml(iterable_coords, eps=1e-12):
         coords = [(float(x), float(y)) for (x, y) in iterable_coords]
@@ -626,7 +745,8 @@ def merge_no_flood_not_union(
         return closed
 
     def _coords_to_kml_str(coords, z_m=30.0):
-        return " ".join(f"{x:.8f},{y:.8f},{z_m:.2f}" for (x, y) in coords)
+        precision = 11 if generate_impuca_roads else 8
+        return " ".join(f"{x:.{precision}f},{y:.{precision}f},{z_m:.2f}" for (x, y) in coords)
 
 
     def _line_coords_to_kml_str(coords):
@@ -752,6 +872,8 @@ def merge_no_flood_not_union(
         merged = _fix(unary_union(current))
         polys = polygon_parts(merged)
         if polys:
+            if generate_impuca_roads and len(polys) != 1:
+                raise ValueError("Não foi possível conectar todas as áreas sem perder polígonos.")
             return max(polys, key=lambda g: g.area), corridors_used, link_lines_used
         return merged, corridors_used, link_lines_used
 
@@ -779,6 +901,11 @@ def merge_no_flood_not_union(
 
     if final_utm is None or final_utm.is_empty:
         raise ValueError("Falha ao gerar geometria final.")
+
+    if generate_impuca_roads:
+        final_utm = open_impuca_roads(final_utm, impuca_mask, impuca_stats)
+        if not isinstance(final_utm, Polygon):
+            raise ValueError("O resultado não é um único polígono após recortar as impucas.")
 
     final_ll = shp_transform(to_ll, final_utm)
     total_output_area_m2_geod += geodesic_area_m2(final_ll)
@@ -863,6 +990,8 @@ def merge_no_flood_not_union(
     outer_clean = _clean_ring_for_kml(list(poly.exterior.coords))
     if not outer_clean:
         raise ValueError("Anel externo inválido após limpeza.")
+    if generate_impuca_roads:
+        validate_impuca_export(poly, outer_clean)
 
     pg = doc.createElement("Polygon")
 
@@ -998,6 +1127,7 @@ def merge_no_flood_not_union(
             "corridors_used": int(len(corridors_used)),
             "parts_in": int(len(all_parts_utm)),
             "output_area_m2_geodesic": float(total_output_area_m2_geod),
+            **impuca_stats,
         }
         return kml_str, metrics, debug_geojson
 

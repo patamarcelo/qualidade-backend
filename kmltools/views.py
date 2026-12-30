@@ -570,6 +570,14 @@ def run_kml_merge_job(job_id):
         request_id = job.request_id
         tol_m = float(job.tol_m or 20.0)
         corridor_width_m = float(job.corridor_width_m or 0.0)
+        job_metrics = job.metrics or {}
+        merge_mode = (job_metrics.get("merge_mode") or "union").lower().strip()
+        if merge_mode not in ("union", "no_union", "concat_only"):
+            merge_mode = "union"
+        generate_impuca_roads = (
+            merge_mode != "concat_only"
+            and job_metrics.get("generate_impuca_roads") is True
+        )
 
         parcelas = []
         total_polygons = 0
@@ -656,7 +664,18 @@ def run_kml_merge_job(job_id):
                         total_polygons += 1
 
                         talhao_name = talhao_name_base if poly_idx_pm == 1 else f"{talhao_name_base}_{poly_idx_pm}"
-                        parcelas.append({"talhao": talhao_name, "coords": coords})
+                        parcela = {"talhao": talhao_name, "coords": coords}
+                        if generate_impuca_roads:
+                            inner_rings = []
+                            for inner in view._findall_anyns(poly, "innerBoundaryIs"):
+                                inner_coord = view._first_anyns(inner, "coordinates")
+                                if inner_coord is not None and inner_coord.text:
+                                    ring = view._parse_kml_coordinates_text(inner_coord.text)
+                                    if len(ring) >= 3:
+                                        inner_rings.append(ring)
+                            if inner_rings:
+                                parcela["inner_rings"] = inner_rings
+                        parcelas.append(parcela)
 
                     if not has_poly:
                         line_geoms = []
@@ -737,12 +756,6 @@ def run_kml_merge_job(job_id):
             raise ValueError("Nenhum polígono, linha ou marcador válido encontrado nos arquivos KML.")
 
         else:
-            job_metrics = job.metrics or {}
-            merge_mode = (job_metrics.get("merge_mode") or "union").lower().strip()
-
-            if merge_mode not in ("union", "no_union", "concat_only"):
-                merge_mode = "union"
-
             if merge_mode == "concat_only":
                 (
                     kml_str,
@@ -779,6 +792,7 @@ def run_kml_merge_job(job_id):
                     tol_m=tol_m,
                     corridor_width_m=corridor_width_m,
                     return_metrics=True,
+                    generate_impuca_roads=generate_impuca_roads,
                 )
 
                 preview_geojson = view._kml_str_to_geojson(kml_str)
@@ -802,6 +816,7 @@ def run_kml_merge_job(job_id):
                     tol_m=tol_m,
                     corridor_width_m=corridor_width_m,
                     return_metrics=True,
+                    generate_impuca_roads=generate_impuca_roads,
                 )
 
                 debug_geojson = None
@@ -1537,11 +1552,17 @@ class KMLUnionView(APIView):
                     if ring[0] != ring[-1]:
                         ring.append(ring[0])
 
+                    rings = [ring]
+                    for inner in p.get("inner_rings", []):
+                        inner_ring = self._coords_latlon_to_geojson_ring(inner)
+                        if len(inner_ring) >= 4:
+                            rings.append(inner_ring)
+
                     idx += 1
                     features.append({
                         "type": "Feature",
                         "properties": {"name": p.get("talhao"), "idx": idx, "kind": "input_polygon"},
-                        "geometry": {"type": "Polygon", "coordinates": [ring]},
+                        "geometry": {"type": "Polygon", "coordinates": rings},
                     })
                 continue
 
@@ -2393,6 +2414,11 @@ class KMLUnionView(APIView):
 
         files = request.FILES.getlist("files")
         mode = request.data.get("merge_mode", "union")
+        generate_impuca_roads = (
+            (mode or "union").lower().strip() != "concat_only"
+            and str(request.data.get("generate_impuca_roads", "")).strip().lower()
+            in ("true", "1", "yes", "on")
+        )
         print("[MODE] - ", mode)
 
         if not files:
@@ -2513,6 +2539,7 @@ class KMLUnionView(APIView):
                     total_polygons=0,
                     metrics={
                         "merge_mode": (mode or "union").lower().strip(),
+                        "generate_impuca_roads": generate_impuca_roads,
                         "queued_at": timezone.now().isoformat(),
                     },
                     input_filenames=input_filenames,
